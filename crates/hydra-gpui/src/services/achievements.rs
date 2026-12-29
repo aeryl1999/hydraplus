@@ -189,36 +189,54 @@ fn os_remaining(notice: &UnlockNotice, completed: usize, sound: bool) {
     }
 }
 
-/// The achievement sound at the user's volume (HYDRA_MUTE=1: silent, for
-/// scripted runs).
+/// The achievement sound at the user's volume: the user's own, else the
+/// active theme's, else Hydra's (HYDRA_MUTE=1: silent, for scripted runs).
 pub fn play_sound() {
-    if std::env::var_os("HYDRA_MUTE").is_some() {
-        log::info!(target: "achievements", "sound (muted)");
-        return;
-    }
-    static CLIP: OnceLock<Option<Arc<wav::Clip>>> = OnceLock::new();
     let volume = super::prefs::get()
         .get("achievementSoundVolume")
         .and_then(Value::as_f64)
         .unwrap_or(0.15) as f32;
-    // the active theme's achievement sound
-    if let Some(path) = crate::custom_theme::achievement_sound() {
-        static THEMED: std::sync::Mutex<Option<(PathBuf, hydra_media::sound::Sound)>> =
+    play_sound_as(crate::custom_theme::settings::sound(), volume);
+}
+
+pub fn play_sound_as(own: Option<PathBuf>, volume: f32) {
+    if std::env::var_os("HYDRA_MUTE").is_some() {
+        log::info!(target: "achievements", "sound (muted)");
+        return;
+    }
+    let files: Vec<PathBuf> = own
+        .into_iter()
+        .chain(crate::custom_theme::achievement_sound())
+        .collect();
+    if files.is_empty() {
+        play_built_in(volume);
+        return;
+    }
+    std::thread::spawn(move || {
+        static DECODED: std::sync::Mutex<Option<(PathBuf, hydra_media::sound::Sound)>> =
             std::sync::Mutex::new(None);
-        let mut cached = THEMED.lock().unwrap_or_else(|e| e.into_inner());
-        if cached.as_ref().is_none_or(|(p, _)| *p != path) {
-            match hydra_media::sound::load(&path) {
-                Ok(sound) => *cached = Some((path.clone(), sound)),
-                Err(e) => log::warn!(target: "achievements", "theme sound {}: {e}", path.display()),
+        let mut decoded = DECODED.lock().unwrap_or_else(|e| e.into_inner());
+        for file in files {
+            if decoded.as_ref().is_none_or(|(f, _)| *f != file) {
+                match hydra_media::sound::load(&file) {
+                    Ok(sound) => *decoded = Some((file, sound)),
+                    Err(e) => {
+                        log::warn!(target: "achievements", "sound {}: {e}", file.display());
+                        continue;
+                    }
+                }
             }
-        }
-        if let Some((p, sound)) = cached.as_ref()
-            && *p == path
-        {
-            hydra_media::sound::play(sound, volume);
+            if let Some((_, sound)) = decoded.as_ref() {
+                hydra_media::sound::play(sound, volume);
+            }
             return;
         }
-    }
+        play_built_in(volume);
+    });
+}
+
+fn play_built_in(volume: f32) {
+    static CLIP: OnceLock<Option<Arc<wav::Clip>>> = OnceLock::new();
     if let Some(clip) = CLIP.get_or_init(|| wav::decode_wav(SOUND).map(Arc::new)) {
         wav::play(clip.clone(), volume);
     }

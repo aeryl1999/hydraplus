@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 const STALE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
-pub(super) enum Reload {
+pub(crate) enum Reload {
     /// Never read, or known to be out of date.
     #[default]
     Due,

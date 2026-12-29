@@ -269,6 +269,7 @@ fn ra_open_disconnect(cx: &mut App) {
             keep_open: false,
             pinned: false,
             on_cancel: None,
+            other: None,
             on_confirm: Box::new(|delete, _, cx| {
                 if delete {
                     // the second modal once this one is gone (deferred out of

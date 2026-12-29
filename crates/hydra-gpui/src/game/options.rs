@@ -754,6 +754,7 @@ impl GamePage {
                 keep_open: false,
                 pinned: false,
                 on_cancel: None,
+                other: None,
                 on_confirm: Box::new(move |checked, _, cx| {
                     let delete_archive = has_archive && checked;
                     // the game's download, now: active or extracting (a PKG

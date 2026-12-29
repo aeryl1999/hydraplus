@@ -469,7 +469,13 @@ pub fn base<E: Styled>(el: E, slot: &str) -> E {
 /// background layer as the first child (call before adding children).
 /// `native_radius` rounds the layer where the theme sets no radius.
 pub fn surface<E: Styled + ParentElement>(mut el: E, slot: &str, native_radius: f32) -> E {
-    let Some(active) = current() else { return el };
+    let own = super::background::surface_color(slot);
+    let Some(active) = current() else {
+        return match own {
+            Some(color) => el.bg(color),
+            None => el,
+        };
+    };
     if let Some(style) = active.styles.get(slot, State::Normal) {
         // a `:hover` that changes the images or gradients: a layer that
         // follows the pointer (refine's state styles carry colors only)
@@ -496,7 +502,8 @@ pub fn surface<E: Styled + ParentElement>(mut el: E, slot: &str, native_radius: 
                 )
             }
             _ => layer_for(style, native_radius),
-        };
+        }
+        .filter(|_| own.is_none());
         el = refine(el, style);
         if let Some(cursor) = style.cursor.as_deref().and_then(cursor_style) {
             el.style().mouse_cursor = Some(cursor);
@@ -504,6 +511,9 @@ pub fn surface<E: Styled + ParentElement>(mut el: E, slot: &str, native_radius: 
         if let Some(layer) = layer {
             el = el.child(layer);
         }
+    }
+    if let Some(color) = own {
+        el = el.bg(color);
     }
     // ::before / ::after under the content (z-index below 0)
     el.children(decorations(slot, true, native_radius))
@@ -1266,7 +1276,7 @@ pub fn has_border(slot: &str) -> bool {
 /// page background): transparent when the theme gives the content a
 /// background of its own (the shell paints it under the page).
 pub fn page_root<E: Styled>(el: E) -> E {
-    if has_background(super::slot::CONTENT) {
+    if has_background(super::slot::CONTENT) || super::background::is_shown() {
         el.bg(gpui::transparent_black())
     } else {
         el

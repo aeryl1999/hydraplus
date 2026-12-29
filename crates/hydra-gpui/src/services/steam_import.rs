@@ -12,9 +12,10 @@ use hydra_db::keys;
 use serde_json::{Value, json};
 
 use crate::app::{tr, tr_count};
-use crate::components::{ButtonTheme, button, toast};
-use crate::pages::settings::group;
-use crate::theme::{self, hex};
+use crate::components::compact::{self, bar, lead};
+use crate::components::title_tip::title;
+use crate::components::{ButtonTheme, button};
+use crate::services::hydra_toast as toast;
 use crate::{app, ui_thread};
 
 #[derive(Clone)]
@@ -112,7 +113,7 @@ pub fn play_through_steam(game: Option<&Value>) -> bool {
     true
 }
 
-fn import(cx: &mut App) {
+pub fn import(cx: &mut App) {
     if crate::library_modals::is_scanning(cx) {
         toast::warning(tr("steam_import.scan_running"), cx);
         return;
@@ -158,6 +159,10 @@ fn import(cx: &mut App) {
             set_state(State::Done(text), cx);
         },
     );
+}
+
+pub fn is_importing() -> bool {
+    matches!(state(), State::Importing)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -359,6 +364,14 @@ pub fn sync_history(only: Option<String>, cx: &mut App) {
     );
 }
 
+pub fn history_note(access: SyncAccess) -> SharedString {
+    tr(match access {
+        SyncAccess::SignedOut => "steam_import.history_short_sign_in",
+        SyncAccess::NotConnected => "steam_import.history_short_connect",
+        SyncAccess::Ready => "steam_import.history_short",
+    })
+}
+
 pub fn settings_panel() -> AnyElement {
     let syncing = is_syncing_history();
     let access = sync_access();
@@ -368,64 +381,41 @@ pub fn settings_panel() -> AnyElement {
         State::Done(text) => text,
         _ => tr("steam_import.text"),
     };
-    let games = group(tr("steam_import.group")).child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div().flex().child(
-                    button("steam-import", ButtonTheme::Outline)
-                        .glyph("steam-logo", 16.)
-                        .label(if importing {
-                            tr("steam_import.importing")
-                        } else {
-                            tr("steam_import.import")
-                        })
-                        .disabled(importing)
-                        .on_click(|_, _, cx| import(cx)),
-                ),
-            )
-            .child(
-                div()
-                    .text_size(px(theme::SMALL_SIZE))
-                    .text_color(theme::with_alpha(hex(theme::BODY), 0.7))
-                    .child(text),
-            ),
+    let row = |glyph, label, note: SharedString| {
+        bar()
+            .child(lead(glyph))
+            .child(div().w(px(160.)).flex_none().child(label))
+            .child(title(compact::note(note.clone()).id(glyph), note))
+    };
+    let games = row("steam-logo", tr("steam_import.group"), text).child(
+        button("steam-import", ButtonTheme::Outline)
+            .small(true)
+            .glyph("download", 14.)
+            .label(tr(if importing {
+                "steam_import.importing"
+            } else {
+                "steam_import.import"
+            }))
+            .disabled(importing)
+            .on_click(|_, _, cx| import(cx)),
     );
-    let history = group(tr("steam_import.history_group")).child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div().flex().child(
-                    button("steam-history", ButtonTheme::Outline)
-                        .glyph("sync", 16.)
-                        .label(if syncing {
-                            tr("steam_import.history_syncing")
-                        } else {
-                            tr("steam_import.history_sync")
-                        })
-                        .disabled(syncing || access != SyncAccess::Ready)
-                        .on_click(|_, _, cx| sync_history(None, cx)),
-                ),
-            )
-            .child(
-                div()
-                    .text_size(px(theme::SMALL_SIZE))
-                    .text_color(theme::with_alpha(hex(theme::BODY), 0.7))
-                    .child(tr(match access {
-                        SyncAccess::SignedOut => "steam_import.history_text_sign_in",
-                        SyncAccess::NotConnected => "steam_import.history_text_connect",
-                        SyncAccess::Ready => "steam_import.history_text",
-                    })),
-            ),
+    let note = history_note(access);
+    let history = row("trophy", tr("steam_import.history_group"), note).child(
+        button("steam-history", ButtonTheme::Outline)
+            .small(true)
+            .glyph("sync", 14.)
+            .label(tr(if syncing {
+                "steam_import.history_syncing"
+            } else {
+                "steam_import.history_sync"
+            }))
+            .disabled(syncing || access != SyncAccess::Ready)
+            .on_click(|_, _, cx| sync_history(None, cx)),
     );
     div()
         .flex()
         .flex_col()
-        .gap(px(24.))
+        .gap(px(8.))
         .child(games)
         .child(history)
         .into_any_element()

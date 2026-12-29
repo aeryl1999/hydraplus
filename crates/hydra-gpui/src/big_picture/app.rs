@@ -34,6 +34,7 @@ pub struct BigPicture {
     pub(super) keyboard: super::components::virtual_keyboard::VirtualKeyboardState,
     /// The toast host and its store.
     pub(super) toast: super::components::toast::ToastHost,
+    pub(super) launch_question: super::modals::launch_question::LaunchQuestion,
     /// The pathname whose entry focus hasn't landed yet.
     pending_route_focus: Option<String>,
     /// The location key the history bridge last recorded.
@@ -115,6 +116,7 @@ impl BigPicture {
             portals: Vec::new(),
             keyboard: Default::default(),
             toast: Default::default(),
+            launch_question: super::modals::launch_question::LaunchQuestion::new(),
             router,
             root_focus,
             pending_route_focus: Some(pathname),
@@ -292,6 +294,7 @@ impl Render for BigPicture {
                             .scope(|| {
                                 let header = self.render_header(window, cx);
                                 let page = self.pages.render(&route, window, cx);
+                                self.launch_question.render(window);
                                 // the on-screen keyboard after the
                                 // content; its dock is drawn over the shell
                                 let (dock, keyboard_spacer) =

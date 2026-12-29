@@ -94,7 +94,7 @@ impl EventEmitter<NavEvent> for SavesPage {}
 /// What the save folder holds for the library's games.
 // One folder listing per library game; a game removed from the library
 // isn't shown.
-fn read() -> SaveData {
+pub(crate) fn read() -> SaveData {
     let mut data = SaveData::default();
     let Some(ctx) = hydra_cloud_save::ctx::try_ctx() else {
         return data;

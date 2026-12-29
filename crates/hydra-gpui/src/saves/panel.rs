@@ -14,20 +14,22 @@ use hydra_cloud_save::local::{self, GameSettings, Settings};
 use hydra_cloud_save::model::GameId;
 
 use super::keep::{self, KeepBox};
-use super::questions::{self, path_box};
+use super::questions;
 use super::reload::Reload;
 use crate::app::{tr, tr_count, tr_with};
 use crate::cloud_save::panel::{card, spinner};
 use crate::components::checkbox::{check_box, checkbox};
+use crate::components::compact::{self, lead, mini};
 use crate::components::modal::{self, Confirm};
 use crate::components::prompt::{self, Prompt};
 use crate::components::select::{Select, SelectLook, SelectOption};
-use crate::components::{ButtonTheme, button, toast};
-use crate::pages::settings::group;
+use crate::components::title_tip::title;
+use crate::components::{ButtonTheme, button};
+use crate::services::hydra_toast as toast;
 use crate::theme::{self, hex};
 use crate::ui_thread;
 
-const NOTE_LENGTH: usize = 300;
+pub(crate) const NOTE_LENGTH: usize = 300;
 
 #[derive(Default)]
 struct Loaded {
@@ -76,6 +78,8 @@ struct Panels(
     Entity<GeneralSaves>,
     Entity<GameSaves>,
     Entity<GameSaves>,
+    Entity<GameSaves>,
+    Entity<GameSaves>,
 );
 
 impl Global for Panels {}
@@ -88,19 +92,32 @@ pub(super) fn install(cx: &mut App) {
         reload: Reload::default(),
         restoring: None,
         keep: KeepBox::new(cx),
-        timer: Select::default(),
+        timer: Select::compact(),
         selected: None,
         open_files: HashSet::new(),
     };
     let options = cx.new(|cx| new(View::Options, cx));
     let list = cx.new(|cx| new(View::Page, cx));
     let window = cx.new(|cx| new(View::Settings, cx));
-    let general = cx.new(|cx| GeneralSaves {
-        settings: Settings::default(),
-        keep: KeepBox::new(cx),
-        timer: Select::default(),
+    let big_picture = cx.new(|cx| new(View::Page, cx));
+    let big_picture_settings = cx.new(|cx| new(View::Settings, cx));
+    let general = cx.new(|cx| {
+        let keep = KeepBox::new(cx);
+        cx.observe(&keep, |_, _, cx| cx.notify()).detach();
+        GeneralSaves {
+            settings: Settings::default(),
+            keep,
+            timer: Select::compact(),
+        }
     });
-    cx.set_global(Panels(options, general, list, window));
+    cx.set_global(Panels(
+        options,
+        general,
+        list,
+        window,
+        big_picture,
+        big_picture_settings,
+    ));
 }
 
 /// Points `entity` at the game and reads it again when what it has is old.
@@ -143,6 +160,64 @@ pub(super) fn settings_view(id: &GameId, cx: &mut App) -> Option<Entity<GameSave
     Some(entity)
 }
 
+pub(crate) fn big_picture_panel(id: &GameId, cx: &mut App) -> Option<Entity<GameSaves>> {
+    let entity = cx.try_global::<Panels>().map(|p| p.4.clone())?;
+    show(&entity, id.clone(), cx);
+    Some(entity)
+}
+
+pub(crate) fn with_big_picture_list(
+    cx: &mut App,
+    f: impl FnOnce(&mut GameSaves, &mut Context<GameSaves>),
+) {
+    if let Some(list) = cx.try_global::<Panels>().map(|p| p.4.clone()) {
+        list.update(cx, f);
+    }
+}
+
+pub(crate) fn big_picture_settings(
+    id: &GameId,
+    cx: &mut App,
+) -> Option<(Settings, Vec<(String, String)>)> {
+    let entity = cx.try_global::<Panels>().map(|p| p.5.clone())?;
+    show(&entity, id.clone(), cx);
+    let loaded = entity.read(cx).loaded.as_ref()?;
+    Some((loaded.settings.clone()?, loaded.folders.clone()))
+}
+
+pub(crate) fn with_location(
+    game: GameId,
+    then: impl FnOnce(Option<PathBuf>, &mut App) + Send + 'static,
+) {
+    ui_thread::spawn(
+        "saves-location",
+        move || {
+            let ctx = hydra_cloud_save::ctx::try_ctx()?;
+            local::saves_location(&ctx, &game).ok().flatten()
+        },
+        then,
+    );
+}
+
+pub(crate) fn exclude(game: GameId, path: PathBuf) {
+    run("saves.settings_failed", move |ctx| {
+        local::exclude(ctx, &game, &path)
+    });
+}
+
+pub(crate) fn add_folder(game: GameId, folder: PathBuf) {
+    run("saves.folder_add_failed", move |ctx| {
+        hydra_cloud_save::actions::add_custom_path(ctx, &game, &folder.to_string_lossy())
+            .map(|_| ())
+    });
+}
+
+pub(crate) fn remove_folder(game: GameId, raw: String) {
+    run("saves.folder_remove_failed", move |ctx| {
+        local::remove_save_folder(ctx, &game, &raw)
+    });
+}
+
 /// The general settings' group.
 pub fn settings_panel(cx: &mut App) -> AnyElement {
     let Some(entity) = cx.try_global::<Panels>().map(|p| p.1.clone()) else {
@@ -152,15 +227,21 @@ pub fn settings_panel(cx: &mut App) -> AnyElement {
     entity.into_any_element()
 }
 
+pub fn general(cx: &App) -> Settings {
+    cx.try_global::<Panels>()
+        .map(|p| p.1.read(cx).settings.clone())
+        .unwrap_or_default()
+}
+
 /// Something here changed: what shows it reads it again.
-pub(super) fn changed(cx: &mut App) {
-    let Some((options, general, list, window)) = cx
-        .try_global::<Panels>()
-        .map(|p| (p.0.clone(), p.1.clone(), p.2.clone(), p.3.clone()))
-    else {
+pub(crate) fn changed(cx: &mut App) {
+    let Some((panels, general)) = cx.try_global::<Panels>().map(|p| {
+        let panels = [&p.0, &p.2, &p.3, &p.4, &p.5].map(Entity::clone);
+        (panels, p.1.clone())
+    }) else {
         return;
     };
-    for panel in [options, list, window] {
+    for panel in panels {
         panel.update(cx, |s, cx| {
             if s.game.is_some() {
                 s.load(cx);
@@ -171,6 +252,7 @@ pub(super) fn changed(cx: &mut App) {
         s.read();
         cx.notify();
     });
+    crate::big_picture::saves_changed(cx);
 }
 
 /// The system's folder picker (a worker thread).
@@ -186,7 +268,7 @@ fn pick_file_in(start: Option<PathBuf>) -> Option<PathBuf> {
     picker(start, |d| d.pick_file())
 }
 
-fn picker(
+pub(crate) fn picker(
     start: Option<PathBuf>,
     pick: impl FnOnce(crate::services::file_dialog::FileDialog) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
@@ -277,6 +359,16 @@ fn kind(entry: &Entry) -> SharedString {
     }
 }
 
+fn details(entry: &Entry) -> SharedString {
+    format!(
+        "{} · {} · {}",
+        kind(entry),
+        entry.snapshot.device_name,
+        super::size(entry.snapshot.size())
+    )
+    .into()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Section {
     Today,
@@ -325,9 +417,9 @@ pub(super) const FIT: SelectLook = SelectLook {
 };
 
 /// Minutes between the snapshots of a running game.
-const TIMERS: [u32; 6] = [0, 10, 15, 30, 60, 120];
+pub(super) const TIMERS: [u32; 6] = [0, 10, 15, 30, 60, 120];
 
-fn timer_label(minutes: u32) -> SharedString {
+pub(super) fn timer_label(minutes: u32) -> SharedString {
     match minutes {
         0 => tr("saves.timer_off"),
         1 => tr("saves.timer_minute"),
@@ -530,6 +622,7 @@ impl GameSaves {
                     } else {
                         s.load(cx);
                     }
+                    crate::big_picture::redraw(cx);
                     cx.notify();
                 });
             },
@@ -542,7 +635,7 @@ impl GameSaves {
         }
     }
 
-    fn set_note(&self, id: String, note: Note) {
+    pub(crate) fn set_note(&self, id: String, note: Note) {
         if let Some(game) = self.game.clone() {
             run("saves.note_failed", move |ctx| {
                 local::set_note(ctx, &game, &id, &note)
@@ -584,11 +677,17 @@ impl GameSaves {
         );
     }
 
+    pub(crate) fn delete(&self, id: String) {
+        if let Some(game) = self.game.clone() {
+            run("saves.delete_failed", move |ctx| {
+                local::delete(ctx, &game, &[id])
+            });
+        }
+    }
+
     fn ask_delete(&self, entry: &Entry, cx: &mut Context<Self>) {
-        let Some(game) = self.game.clone() else {
-            return;
-        };
         let id = entry.snapshot.id.clone();
+        let weak = cx.entity().downgrade();
         modal::confirm(
             Confirm::new(
                 tr("saves.delete_title"),
@@ -602,10 +701,8 @@ impl GameSaves {
                 tr("saves.delete"),
                 tr("saves.cancel"),
                 true,
-                move |_, _| {
-                    run("saves.delete_failed", move |ctx| {
-                        local::delete(ctx, &game, &[id])
-                    })
+                move |_, cx| {
+                    let _ = weak.update(cx, |s, _| s.delete(id));
                 },
             ),
             cx,
@@ -801,7 +898,7 @@ impl GameSaves {
         );
     }
 
-    fn restore(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn restore(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(game) = self.game.clone() else {
             return;
         };
@@ -870,12 +967,7 @@ impl GameSaves {
         let snapshot = &entry.snapshot;
         let id = |what: &str| SharedString::from(format!("save-{what}-{}", snapshot.id));
         let busy = self.restoring.is_some();
-        let details = format!(
-            "{} · {} · {}",
-            kind(entry),
-            snapshot.device_name,
-            super::size(snapshot.size())
-        );
+        let details = details(entry);
         let mut title = super::when(&snapshot.created_at).to_string();
         if !entry.note.text.is_empty() {
             title = format!("{title} · \u{201c}{}\u{201d}", entry.note.text);
@@ -1068,37 +1160,55 @@ impl GameSaves {
         on_remove: fn(&mut Self, usize),
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        column(8.)
-            .child(column(2.).child(heading(title)).child(small(text)))
-            .children(items.into_iter().enumerate().map(|(i, item)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(path_box(item.to_string()))
-                    .child(
-                        button(
-                            SharedString::from(format!("saves-{what}-remove-{i}")),
-                            ButtonTheme::Outline,
-                        )
-                        .label(tr("saves.remove"))
-                        .on_click(cx.listener(move |s: &mut Self, _, _, _| on_remove(s, i))),
-                    )
-            }))
+        let adds = adds.into_iter().enumerate().map(|(i, (label, on_add))| {
+            button(
+                SharedString::from(format!("saves-{what}-add-{i}")),
+                ButtonTheme::Outline,
+            )
+            .small(true)
+            .label(label)
+            .on_click(cx.listener(move |s: &mut Self, _, _, cx| on_add(s, cx)))
+        });
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .child(
                 div()
-                    .flex()
-                    .gap(px(8.))
-                    .children(adds.into_iter().enumerate().map(|(i, (label, on_add))| {
-                        button(
-                            SharedString::from(format!("saves-{what}-add-{i}")),
-                            ButtonTheme::Outline,
-                        )
-                        .label(label)
-                        .on_click(cx.listener(move |s: &mut Self, _, _, cx| on_add(s, cx)))
-                    })),
+                    .flex_1()
+                    .child(compact::heading(title).mb_0())
+                    .child(compact::hint(text).mt_0()),
             )
+            .children(adds);
+        let weak = cx.entity().downgrade();
+        let rows = items.into_iter().enumerate().map(|(i, item)| {
+            let weak = weak.clone();
+            compact::line()
+                .pr(px(4.))
+                .when(i > 0, |d| {
+                    d.border_t_1().border_color(crate::theme::white(0.1))
+                })
+                .child(compact::name(item))
+                .child(mini(
+                    SharedString::from(format!("saves-{what}-remove-{i}")),
+                    "trash",
+                    tr("saves.remove"),
+                    move |_, cx| {
+                        let _ = weak.update(cx, |s, _| on_remove(s, i));
+                    },
+                ))
+        });
+        let rows: Vec<_> = rows.collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(head)
+            .when(!rows.is_empty(), |d| {
+                d.child(compact::boxed().children(rows))
+            })
     }
+
     fn options(
         &self,
         settings: &Settings,
@@ -1108,8 +1218,10 @@ impl GameSaves {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let own = settings.game(game);
-        self.keep
-            .update(cx, |k, cx| k.set(settings, Some(game), cx));
+        let (keep, numbers, most) = self.keep.update(cx, |k, cx| {
+            k.set(settings, Some(game), cx);
+            k.compact_parts(window, cx)
+        });
         let mut options = vec![
             SelectOption::new("", timer_label(settings.timer)).note(tr("saves.global_default")),
         ];
@@ -1149,44 +1261,58 @@ impl GameSaves {
             },
         );
         let (off, files) = (own.off, settings.settings_files_of(game));
-        column(20.)
+        let choice = |id: &'static str| {
+            compact::line()
+                .id(id)
+                .justify_between()
+                .border_t_1()
+                .border_color(crate::theme::white(0.1))
+        };
+        let switches = compact::line()
+            .flex_wrap()
+            .justify_between()
+            .py(px(4.))
             .child(
                 checkbox("saves-automatic", !off, tr("saves.automatic"), false).on_click(
                     cx.listener(move |s: &mut Self, _, _, _| s.update(move |g| g.off = !off)),
                 ),
             )
-            // no timer without automatic snapshots
-            .when(!off, |d| {
-                d.child(
-                    column(8.)
-                        .child(heading(tr("saves.timer")))
-                        .child(div().flex().child(timer))
-                        .child(small(tr("saves.timer_text"))),
+            .child(title(
+                checkbox(
+                    "saves-settings-files",
+                    files,
+                    tr("saves.settings_files"),
+                    false,
                 )
-            })
-            .child(
-                column(8.)
-                    .child(heading(tr("saves.limit")))
-                    .child(self.keep.clone()),
+                .on_click(cx.listener(move |s: &mut Self, _, _, _| {
+                    s.update(move |g| g.settings_files = Some(!files))
+                })),
+                tr("saves.settings_files_text"),
+            ));
+        let interval = (!off).then(|| {
+            title(
+                choice("saves-game-timer-row")
+                    .child(tr("saves.timer_short"))
+                    .child(timer),
+                tr("saves.timer_text"),
             )
+        });
+        let kept = choice("saves-game-keep-row")
+            .child(tr("saves.keep"))
+            .child(keep);
+        div()
+            .flex()
+            .flex_col()
+            .child(compact::heading(tr("saves.group_snapshots")))
             .child(
-                column(4.)
-                    .child(
-                        checkbox(
-                            "saves-settings-files",
-                            files,
-                            tr("saves.settings_files"),
-                            false,
-                        )
-                        .on_click(cx.listener(
-                            move |s: &mut Self, _, _, _| {
-                                s.update(move |g| g.settings_files = Some(!files))
-                            },
-                        )),
-                    )
-                    .child(small(tr("saves.settings_files_text"))),
+                compact::boxed()
+                    .child(switches)
+                    .children(interval)
+                    .child(kept)
+                    .children(numbers),
             )
-            .child(small(tr("saves.hotkey")))
+            .child(compact::hint(format!("{most} {}", tr("saves.hotkey"))))
+            .child(compact::rule())
             .child(self.editable(
                 "exclusion",
                 tr("saves.exclusions"),
@@ -1205,6 +1331,7 @@ impl GameSaves {
                 },
                 cx,
             ))
+            .child(compact::rule())
             .child(
                 self.editable(
                     "folder",
@@ -1222,9 +1349,7 @@ impl GameSaves {
                             .and_then(|l| l.folders.get(i))
                             .map(|(raw, _)| raw.clone());
                         if let (Some(game), Some(raw)) = (s.game.clone(), raw) {
-                            run("saves.folder_remove_failed", move |ctx| {
-                                local::remove_save_folder(ctx, &game, &raw)
-                            });
+                            remove_folder(game, raw);
                         }
                     },
                     cx,
@@ -1233,7 +1358,54 @@ impl GameSaves {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct SnapshotRow {
+    pub id: String,
+    pub section: SharedString,
+    pub when: SharedString,
+    pub details: SharedString,
+    pub period: Option<SharedString>,
+    pub note: Note,
+    pub can_pin: bool,
+    pub complete: bool,
+}
+
+pub(crate) struct Snapshots {
+    pub folder: bool,
+    pub error: Option<SharedString>,
+    pub disk_size: u64,
+    pub restoring: Option<String>,
+    pub rows: Vec<SnapshotRow>,
+}
+
 impl GameSaves {
+    pub(crate) fn snapshots(&self) -> Option<Snapshots> {
+        let loaded = self.loaded.as_ref()?;
+        let rows = loaded.entries.iter().map(|entry| {
+            let snapshot = &entry.snapshot;
+            SnapshotRow {
+                id: snapshot.id.clone(),
+                section: section_name(section_of(entry)),
+                when: super::when(&snapshot.created_at),
+                details: details(entry),
+                period: loaded
+                    .periods
+                    .get(&snapshot.id)
+                    .map(|p| keep::period_name(*p)),
+                note: entry.note.clone(),
+                can_pin: snapshot.kind == Kind::Automatic,
+                complete: entry.complete,
+            }
+        });
+        Some(Snapshots {
+            folder: loaded.settings.as_ref().is_some_and(|s| s.folder.is_some()),
+            error: loaded.error.as_ref().map(super::message),
+            disk_size: loaded.disk_size,
+            restoring: self.restoring.clone(),
+            rows: rows.collect(),
+        })
+    }
+
     /// (snapshots, bytes on disk, the newest one's time) of `id`, once read.
     pub(super) fn summary(&self, id: &GameId) -> Option<(usize, u64, Option<SharedString>)> {
         let loaded = self
@@ -1422,13 +1594,13 @@ impl GeneralSaves {
     }
 }
 
-pub(super) fn update_game(game: GameId, change: impl FnOnce(&mut GameSettings) + Send + 'static) {
+pub(crate) fn update_game(game: GameId, change: impl FnOnce(&mut GameSettings) + Send + 'static) {
     run("saves.settings_failed", move |ctx| {
         local::update_game(ctx, &game, change)
     });
 }
 
-pub(super) fn update_general(change: impl FnOnce(&mut Settings) + Send + 'static) {
+pub(crate) fn update_general(change: impl FnOnce(&mut Settings) + Send + 'static) {
     run("saves.settings_failed", move |ctx| {
         local::update_settings(ctx, change).map(|_| ())
     });
@@ -1437,31 +1609,53 @@ pub(super) fn update_general(change: impl FnOnce(&mut Settings) + Send + 'static
 impl Render for GeneralSaves {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self.settings.folder.clone();
-        let has_folder = folder.is_some();
         let shown = folder
             .as_ref()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| tr("saves.folder_none").to_string());
-        let row = div()
-            .flex()
-            .gap(px(8.))
-            .child(path_box(shown))
+        let change = if folder.is_some() {
+            mini(
+                "saves-change-folder",
+                "pencil",
+                tr("saves.change"),
+                |_, cx| questions::ask_folder(cx),
+            )
+            .into_any_element()
+        } else {
+            button("saves-change-folder", ButtonTheme::Outline)
+                .small(true)
+                .glyph("file-directory", 14.)
+                .label(tr("saves.choose_folder"))
+                .on_click(|_, _, cx| questions::ask_folder(cx))
+                .into_any_element()
+        };
+        let has_folder = folder.is_some();
+        let row = compact::bar()
+            .child(lead("file-directory"))
+            .child(compact::name(shown))
             .children(folder.map(|folder| {
-                button("saves-open-folder", ButtonTheme::Outline)
-                    .label(tr("saves.show"))
-                    .on_click(move |_, _, cx| cx.open_with_system(&folder))
+                mini(
+                    "saves-open-folder",
+                    "link-external",
+                    tr("saves.show"),
+                    move |_, cx| cx.open_with_system(&folder),
+                )
             }))
-            .child(
-                button("saves-change-folder", ButtonTheme::Outline)
-                    .label(if has_folder {
-                        tr("saves.change")
-                    } else {
-                        tr("saves.choose_folder")
-                    })
-                    .on_click(|_, _, cx| questions::ask_folder(cx)),
-            );
+            .child(change);
+        let page = div()
+            .flex()
+            .flex_col()
+            .child(compact::heading(tr("saves.folder")))
+            .child(row)
+            .child(compact::hint(tr("saves.folder_text")));
+        if !has_folder {
+            return page;
+        }
         let settings = &self.settings;
-        self.keep.update(cx, |k, cx| k.set(settings, None, cx));
+        let (keep, numbers, most) = self.keep.update(cx, |k, cx| {
+            k.set(settings, None, cx);
+            k.compact_parts(window, cx)
+        });
         let timer = self.timer.render_with(
             "saves-timer",
             &timers(Some(self.settings.timer)),
@@ -1484,46 +1678,32 @@ impl Render for GeneralSaves {
             },
         );
         let files = self.settings.settings_files;
-        let label = |text: SharedString| div().text_color(hex(theme::BODY)).child(text);
-        column(16.)
-            .child(
-                group(tr("saves.folder"))
-                    .child(column(8.).child(row).child(small(tr("saves.folder_text")))),
-            )
-            .when(has_folder, |d| {
-                d.child(
-                    group(tr("saves.group_snapshots"))
-                        .child(
-                            column(8.)
-                                .child(label(tr("saves.timer")))
-                                .child(div().flex().child(timer))
-                                .child(small(tr("saves.timer_text"))),
-                        )
-                        .child(
-                            column(8.)
-                                .child(label(tr("saves.limit")))
-                                .child(self.keep.clone()),
-                        )
-                        .child(
-                            column(4.)
-                                .child(
-                                    checkbox(
-                                        "saves-general-settings-files",
-                                        files,
-                                        tr("saves.settings_files"),
-                                        false,
-                                    )
-                                    .on_click(
-                                        move |_, _, _| {
-                                            update_general(move |s| s.settings_files = !files)
-                                        },
-                                    ),
-                                )
-                                .child(small(tr("saves.settings_files_text"))),
-                        ),
+        let pair = |id: &'static str| div().id(id).flex().items_center().gap(px(8.));
+        let choices = compact::line()
+            .flex_wrap()
+            .justify_between()
+            .py(px(4.))
+            .child(title(
+                pair("saves-timer-pair")
+                    .child(tr("saves.timer_short"))
+                    .child(timer),
+                tr("saves.timer_text"),
+            ))
+            .child(pair("saves-keep-pair").child(tr("saves.keep")).child(keep))
+            .child(title(
+                checkbox(
+                    "saves-general-settings-files",
+                    files,
+                    tr("saves.settings_files"),
+                    false,
                 )
-                .child(group(tr("saves.group_shortcut")).child(small(tr("saves.hotkey"))))
-            })
+                .on_click(move |_, _, _| update_general(move |s| s.settings_files = !files)),
+                tr("saves.settings_files_text"),
+            ));
+        page.child(compact::rule())
+            .child(compact::heading(tr("saves.group_snapshots")))
+            .child(compact::boxed().child(choices).children(numbers))
+            .child(compact::hint(format!("{most} {}", tr("saves.hotkey"))))
     }
 }
 

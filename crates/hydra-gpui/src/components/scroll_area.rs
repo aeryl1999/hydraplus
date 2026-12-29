@@ -343,7 +343,13 @@ pub fn scrollbar_track(
         )
     };
     use hydra_theme::{PseudoElement as Pe, State};
-    let bar = themed(State::Normal, Pe::Scrollbar).unwrap_or(hex(theme::DARK_BACKGROUND));
+    let bar = themed(State::Normal, Pe::Scrollbar).unwrap_or_else(|| {
+        if crate::custom_theme::background::is_shown() {
+            black(0.0)
+        } else {
+            hex(theme::DARK_BACKGROUND)
+        }
+    });
     let track_color = themed(State::Normal, Pe::ScrollbarTrack).unwrap_or(black(0.2));
     let thumb_color = if lit {
         themed(State::Hover, Pe::ScrollbarThumb).unwrap_or(white(0.25))

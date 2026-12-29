@@ -14,7 +14,9 @@
 
 mod animate;
 pub mod apply;
+pub mod background;
 pub mod paint;
+pub mod settings;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -172,6 +174,7 @@ pub fn init(cx: &mut App) {
     // a theme's animations (GPUI's) rest when Windows' "Show animations" is
     // off, as `prefers-reduced-motion` asks
     let reduced = crate::theme::reduced_motion();
+    settings::init(cx);
     cx.set_reduce_motion(reduced);
     hydra_theme::css::set_reduced_motion(reduced);
     if let Some(theme) = dev_theme() {
@@ -476,6 +479,9 @@ pub fn root_overlays() -> Vec<gpui::AnyElement> {
 /// `main`), when the theme styles one: an absolute layer for the root.
 pub fn root_layer() -> Option<gpui::AnyElement> {
     use gpui::{IntoElement, ParentElement, Styled};
+    if let Some(own) = background::layer() {
+        return Some(own);
+    }
     let active = current()?;
     let layers: Vec<hydra_theme::values::Background> =
         [slots::HTML, slots::BODY, slots::ROOT, slots::MAIN]

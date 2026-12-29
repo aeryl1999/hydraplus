@@ -660,6 +660,23 @@ impl Shell {
     }
 
     pub fn on_nav(&mut self, event: NavEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves = match &event {
+            NavEvent::Navigate(path) => self.history[self.index] != *path,
+            NavEvent::Replace(_) => false,
+            NavEvent::Reset(_) => true,
+            NavEvent::Back => self.index > 0,
+            NavEvent::Forward => self.index + 1 < self.history.len(),
+        };
+        if leaves && crate::custom_theme::settings::is_dirty(cx) {
+            let shell = cx.entity().downgrade();
+            crate::custom_theme::settings::ask_to_keep(
+                move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.on_nav(event, window, cx));
+                },
+                cx,
+            );
+            return;
+        }
         match event {
             NavEvent::Navigate(path) => {
                 if self.history[self.index] == path {

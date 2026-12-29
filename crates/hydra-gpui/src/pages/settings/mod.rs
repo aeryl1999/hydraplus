@@ -74,6 +74,7 @@ fn categories(cx: &gpui::App) -> Vec<(&'static str, SharedString, &'static str)>
     // Hydra+'s own settings: every new feature of this fork goes here
     list.push(("saves", tr("saves.title"), "hydraplus"));
     list.push(("steam_import", tr("steam_import.title"), "hydraplus"));
+    list.push(("custom_theme", tr("custom_theme.title"), "hydraplus"));
     list
 }
 
@@ -88,6 +89,7 @@ fn category_icon(id: &str) -> &'static str {
         "integrations" => "cloud",
         "saves" => "history",
         "steam_import" => "steam-logo",
+        "custom_theme" => "image",
         "compatibility" => "wrench",
         "account_privacy" => "shield-check",
         _ => "gamepad-2",
@@ -165,6 +167,7 @@ impl SettingsPage {
         let trackers_url = text_state(cx);
         let speed_focus = max_speed.read(cx).focus_handle(cx);
         let url_focus = trackers_url.read(cx).focus_handle(cx);
+        let custom_theme = crate::custom_theme::settings::entity(cx);
         let mut subs = vec![
             // the speed limit is saved when its field loses focus
             cx.on_focus_out(&speed_focus, window, |page: &mut SettingsPage, _, _, cx| {
@@ -184,6 +187,7 @@ impl SettingsPage {
                 page.save_trackers_from_form(None, cx);
             }),
             cx.observe(&app::session(cx), |_, _, cx| cx.notify()),
+            cx.observe(&custom_theme, |_, _, cx| cx.notify()),
             // the Steam card refreshes when the window gets focus
             cx.observe_window_activation(window, |page: &mut SettingsPage, window, cx| {
                 if window.is_window_active() && page.category == "integrations" {
@@ -344,6 +348,12 @@ impl SettingsPage {
         if id == "general" {
             self.refresh_themes();
         }
+        if id == "notifications" {
+            self.volume = saved_volume();
+        }
+        if id == "custom_theme" {
+            crate::custom_theme::settings::opened(cx);
+        }
         if id == "screenshots" {
             self.shots_refresh_status(cx);
         }
@@ -395,13 +405,7 @@ impl SettingsPage {
         self.trackers_url.update(cx, |t, cx| t.emplace(&url, cx));
         self.trackers_generation += 1;
         self.trackers_error = None;
-        self.volume = (p
-            .get("achievementSoundVolume")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.15)
-            * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as u32;
+        self.volume = saved_volume();
     }
 
     fn set_pref(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
@@ -702,6 +706,16 @@ impl SettingsPage {
         .detach();
         cx.notify();
     }
+}
+
+fn saved_volume() -> u32 {
+    (prefs::get()
+        .get("achievementSoundVolume")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.15)
+        * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u32
 }
 
 // ---- pieces ---------------------------------------------------------------
@@ -1964,7 +1978,18 @@ impl Render for SettingsPage {
                             })
                             .cursor_pointer()
                             .on_click(cx.listener(move |page: &mut SettingsPage, _, _, cx| {
-                                page.select(id, cx)
+                                if page.category == id
+                                    || !crate::custom_theme::settings::is_dirty(cx)
+                                {
+                                    return page.select(id, cx);
+                                }
+                                let page = cx.entity().downgrade();
+                                crate::custom_theme::settings::ask_to_keep(
+                                    move |_, cx| {
+                                        let _ = page.update(cx, |page, cx| page.select(id, cx));
+                                    },
+                                    cx,
+                                );
                             }))
                             .child(
                                 svg()
@@ -1999,6 +2024,7 @@ impl Render for SettingsPage {
         let panel = match self.category {
             "general" => Some(self.general(window, cx)),
             "saves" => Some(crate::saves::settings_panel(cx)),
+            "custom_theme" => Some(crate::custom_theme::settings::entity(cx).into_any_element()),
             "steam_import" => Some(crate::services::steam_import::settings_panel()),
             "downloads" => Some(self.downloads(window, cx)),
             "notifications" => Some(self.notifications(window, cx)),
@@ -2011,6 +2037,12 @@ impl Render for SettingsPage {
             "screenshots" => Some(self.screenshots_panel(window, cx)),
             _ => None,
         };
+        let title_buttons = (self.category == "custom_theme")
+            .then(|| {
+                let page = crate::custom_theme::settings::entity(cx);
+                page.update(cx, |page, cx| page.title_buttons(cx))
+            })
+            .flatten();
         let column = div()
             .p(px(20.))
             .flex()
@@ -2022,6 +2054,7 @@ impl Render for SettingsPage {
                         .h(px(28.))
                         .flex()
                         .items_center()
+                        .justify_between()
                         .text_size(px(21.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(hex(theme::BODY))
@@ -2038,7 +2071,8 @@ impl Render for SettingsPage {
                                 crate::custom_theme::slot::SETTINGS_TITLE,
                             )
                         })
-                        .child(label),
+                        .child(label)
+                        .children(title_buttons),
                 )
             })
             .children(panel);

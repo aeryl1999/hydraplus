@@ -1761,7 +1761,9 @@ pub fn scrollbar(
         .right_0()
         .w(px(9.))
         .h(px(track))
-        .bg(hex(theme::DARK_BACKGROUND))
+        .when(!crate::custom_theme::background::see_through(), |d| {
+            d.bg(hex(theme::DARK_BACKGROUND))
+        })
         .child(div().absolute().inset_0().bg(black(0.2)))
         .child(
             div()

@@ -7,5 +7,6 @@ pub mod emulation_restore;
 pub mod executable_picker;
 pub mod file_explorer;
 pub mod game_settings;
+pub mod launch_question;
 pub mod modal_cover;
 pub mod user_disk_item;

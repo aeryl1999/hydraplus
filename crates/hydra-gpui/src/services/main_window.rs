@@ -121,6 +121,7 @@ pub fn start_path() -> String {
 /// (preferQuitInsteadOfHiding, or no tray to come back from) or hide to the
 /// tray. Returns whether the window should close.
 pub fn on_close(window: &mut Window, cx: &mut App) -> bool {
+    crate::custom_theme::settings::discard(cx);
     save(window);
     let quit = prefs::flag(&prefs::get(), "preferQuitInsteadOfHiding") || !super::tray::available();
     if quit {

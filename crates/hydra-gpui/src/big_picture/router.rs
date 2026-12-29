@@ -26,12 +26,17 @@ pub enum Route {
         shop: String,
         object_id: String,
     },
+    Saves,
+    GameSaves {
+        shop: String,
+        object_id: String,
+    },
     /// No route matches: the page area stays empty.
     NotFound,
 }
 
 impl Route {
-    /// Matches a pathname against the nine routes.
+    /// Matches a pathname against the routes.
     pub fn parse(pathname: &str) -> Route {
         let path = normalize(pathname);
         let segments: Vec<String> = path
@@ -56,6 +61,11 @@ impl Route {
                 object_id: object_id.to_string(),
             },
             ["game", shop, object_id, "achievements"] => Route::GameAchievements {
+                shop: shop.to_string(),
+                object_id: object_id.to_string(),
+            },
+            ["saves"] => Route::Saves,
+            ["saves", shop, object_id] => Route::GameSaves {
                 shop: shop.to_string(),
                 object_id: object_id.to_string(),
             },

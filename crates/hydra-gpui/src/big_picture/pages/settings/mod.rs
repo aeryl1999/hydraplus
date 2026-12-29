@@ -15,11 +15,12 @@ mod content;
 mod downloads;
 mod emulation;
 mod general;
+pub(in crate::big_picture) mod hydra_plus;
 mod integrations;
 mod language_modal;
 mod notifications;
 mod screenshots;
-mod section;
+pub(in crate::big_picture) mod section;
 
 use std::time::Instant;
 
@@ -51,6 +52,7 @@ const ALL_TABS: &[(&str, &str)] = &[
     ("notifications", "Notifications"),
     ("content", "Content"),
     ("screenshots", "Screenshots"),
+    ("hydra-plus", "Hydra+"),
     ("big-picture", "Big Picture"),
     ("emulation", "Emulation"),
     ("integrations", "Integrations"),
@@ -78,6 +80,7 @@ pub struct SettingsPage {
     general: general::GeneralState,
     pub(super) downloads: downloads::DownloadsState,
     emulation: emulation::EmulationState,
+    hydra_plus: bool,
     integrations: integrations::IntegrationsState,
     compatibility: compatibility::CompatibilityState,
     account_privacy: account_privacy::AccountPrivacyState,
@@ -103,6 +106,7 @@ impl SettingsPage {
             general: Default::default(),
             downloads: Default::default(),
             emulation: Default::default(),
+            hydra_plus: false,
             integrations: Default::default(),
             compatibility: Default::default(),
             account_privacy: Default::default(),
@@ -237,6 +241,14 @@ impl SettingsPage {
             }
         } else if self.emulation.requested {
             self.emulation = Default::default();
+        }
+        if self.shown.as_deref() == Some("hydra-plus") {
+            if !self.hydra_plus {
+                self.hydra_plus = true;
+                cx.defer(crate::saves::changed);
+            }
+        } else {
+            self.hydra_plus = false;
         }
         // Integrations: its token fields live while it is mounted
         if self.shown.as_deref() == Some("integrations") {
@@ -374,6 +386,7 @@ impl SettingsPage {
                     "notifications" => notifications::render(content_w, window),
                     "content" => content::render(subscribed, window),
                     "screenshots" => screenshots::render(content_w, window),
+                    "hydra-plus" => hydra_plus::render(content_w, window, app),
                     "big-picture" => bigpicture::render(content_w, window),
                     "emulation" => emulation::render(emulation_state, content_w, window),
                     "integrations" => integrations::render(integrations_state, window, app),
@@ -497,6 +510,7 @@ fn initial_focus(tab: &str) -> Option<String> {
         "notifications" => Some(notifications::DOWNLOAD_NOTIFICATIONS.into()),
         "content" => Some(content::AUTOPLAY_GAME_TRAILERS.into()),
         "screenshots" => Some(screenshots::ENABLED.into()),
+        "hydra-plus" => Some(hydra_plus::FOLDER_ID.into()),
         "big-picture" => Some(bigpicture::ENABLE_VIRTUAL_KEYBOARD.into()),
         "emulation" => Some(emulation::card_focus_id("ps1")),
         "integrations" => integrations::first_checkbox().map(Into::into),

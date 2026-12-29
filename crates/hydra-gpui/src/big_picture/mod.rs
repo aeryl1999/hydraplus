@@ -323,13 +323,46 @@ pub fn executable_not_found(cx: &mut App) {
     );
 }
 
-/// A launch waits for an answer about its saves, asked in the main window.
-pub fn saves_question(cx: &mut App) {
-    components::toast::show_warning(
-        crate::app::tr("saves.question_elsewhere"),
-        Default::default(),
-        cx,
-    );
+pub fn saves_changed(cx: &mut App) {
+    cx.defer(|cx| {
+        if let Some(root) = root() {
+            root.update(cx, |root, cx| {
+                root.pages.saves.expire();
+                cx.notify();
+            });
+        }
+    });
+}
+
+pub fn redraw(cx: &mut App) {
+    cx.defer(|cx| {
+        if let Some(root) = root() {
+            root.update(cx, |_, cx| cx.notify());
+        }
+    });
+}
+
+pub fn ask_save(
+    game: &hydra_cloud_save::model::GameId,
+    title: &str,
+    launch: &hydra_cloud_save::local::Launch,
+    cx: &mut App,
+) -> bool {
+    let Some(open) = OPEN.with(|o| o.borrow().clone()) else {
+        return false;
+    };
+    open.window
+        .update(cx, |_, window, cx| {
+            if !dev::hidden() {
+                window.activate();
+            }
+            open.root.update(cx, |root, cx| {
+                root.launch_question
+                    .open(game.clone(), title.to_string(), launch.clone());
+                cx.notify();
+            });
+        })
+        .is_ok()
 }
 
 /// Closes the Big Picture window.

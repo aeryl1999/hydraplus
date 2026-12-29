@@ -16,6 +16,7 @@ pub mod download_source_card;
 pub mod dropdown_select;
 pub mod empty_state;
 pub mod focus_carousel;
+pub mod focus_rows;
 pub mod fx;
 pub mod game_card;
 pub mod game_context_menu_items;

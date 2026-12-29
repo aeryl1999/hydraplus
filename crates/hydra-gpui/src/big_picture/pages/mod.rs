@@ -15,6 +15,7 @@ mod game_achievements;
 mod home;
 pub(in crate::big_picture) mod library;
 mod profile;
+mod saves;
 pub(in crate::big_picture) mod screenshots;
 pub(in crate::big_picture) mod settings;
 pub(in crate::big_picture) use game::assets_record as game_assets_record;
@@ -36,6 +37,7 @@ pub struct Pages {
     settings: settings::SettingsPage,
     pub(in crate::big_picture) profile: profile::ProfilePage,
     catalogue: catalogue::CataloguePage,
+    pub(in crate::big_picture) saves: saves::SavesPage,
 }
 
 impl Pages {
@@ -67,6 +69,7 @@ impl Pages {
             settings: settings::SettingsPage::new(root.clone()),
             profile: profile::ProfilePage::new(root.clone()),
             catalogue: catalogue::CataloguePage::new(root.clone()),
+            saves: saves::SavesPage::new(),
             root,
         }
     }
@@ -120,6 +123,7 @@ impl Pages {
                 }
             });
         }
+        self.saves.location_changed();
         if location.route() == Route::Library {
             crate::services::steam_import::library_opened();
         }
@@ -161,6 +165,10 @@ impl Pages {
             }
             Route::GameAchievements { shop, object_id } => {
                 return Some(self.game_achievements.render(shop, object_id, window, cx));
+            }
+            Route::Saves => return Some(self.saves.render(None, window, cx)),
+            Route::GameSaves { shop, object_id } => {
+                return Some(self.saves.render(Some((shop, object_id)), window, cx));
             }
             Route::NotFound => return None,
         };

@@ -19,6 +19,7 @@ mod compatibility;
 mod customization;
 mod danger;
 mod emulation_saves;
+mod hydra_plus;
 mod launch;
 
 use std::rc::Rc;
@@ -49,6 +50,7 @@ pub enum TabId {
     /// A classics game's emulation saves (in the legacy saves tab's place).
     EmulationSaves,
     Compatibility,
+    HydraPlus,
     Downloads,
     DangerZone,
 }
@@ -62,6 +64,7 @@ impl TabId {
             // the legacy saves tab's id
             TabId::EmulationSaves => "hydra_cloud_legacy",
             TabId::Compatibility => "compatibility",
+            TabId::HydraPlus => "hydra_plus",
             TabId::Downloads => "downloads",
             TabId::DangerZone => "danger_zone",
         }
@@ -74,6 +77,7 @@ impl TabId {
             TabId::HydraCloud,
             TabId::EmulationSaves,
             TabId::Compatibility,
+            TabId::HydraPlus,
             TabId::Downloads,
             TabId::DangerZone,
         ]
@@ -89,6 +93,7 @@ impl TabId {
             TabId::HydraCloud => "game-cloud-v2-settings-primary-control",
             TabId::EmulationSaves => emulation_saves::PRIMARY_CONTROL_ID,
             TabId::Compatibility => compatibility::PRIMARY_CONTROL_ID,
+            TabId::HydraPlus => hydra_plus::PRIMARY_CONTROL_ID,
             TabId::Downloads => danger::DOWNLOADS_PRIMARY_CONTROL_ID,
             TabId::DangerZone => danger::DANGER_PRIMARY_CONTROL_ID,
         }
@@ -117,6 +122,7 @@ pub struct GameSettingsModal {
     /// The emulation saves tab's restore modal.
     emulation_restore: crate::big_picture::modals::emulation_restore::RestoreModal,
     compatibility: compatibility::CompatibilityState,
+    hydra_plus: hydra_plus::HydraPlusState,
     /// The Download tab's download modal (over the settings).
     pub(in crate::big_picture) download_modal: DownloadGameModal,
     /// The launch tab's file explorer pickers.
@@ -190,6 +196,7 @@ impl GameSettingsModal {
             emulation_saves: emulation_saves::EmulationSavesState::default(),
             emulation_restore: Default::default(),
             compatibility: compatibility::CompatibilityState::default(),
+            hydra_plus: hydra_plus::HydraPlusState::default(),
             download_modal: DownloadGameModal::new(download_access, format!("{modal_id}-download")),
             access,
             modal_id,
@@ -338,8 +345,14 @@ impl GameSettingsModal {
         self.active = TabId::Launch;
         self.launch.open(self.access, game, cx);
         self.customization.open(self.access, game, cx);
+        self.hydra_plus = hydra_plus::HydraPlusState::default();
         self.frame.set_visible(true);
         cx.notify();
+    }
+
+    pub fn open_on(&mut self, tab: TabId, game: &LibraryGame, cx: &mut Context<BigPicture>) {
+        self.open(game, cx);
+        self.active = tab;
     }
 
     /// Closing unmounts at once, with no exit (the library's).
@@ -413,6 +426,9 @@ impl GameSettingsModal {
                 tr("game_details.settings_category_compatibility"),
             ));
         }
+        if crate::saves::supports(shop) {
+            tabs.push((TabId::HydraPlus, "Hydra+".into()));
+        }
         if downloads {
             tabs.push((
                 TabId::Downloads,
@@ -485,6 +501,7 @@ impl GameSettingsModal {
         let cloud = &mut self.cloud;
         let emulation_saves = &mut self.emulation_saves;
         let compatibility = &mut self.compatibility;
+        let hydra_plus = &mut self.hydra_plus;
         // a tab's content unmounts when another one shows
         if active != TabId::EmulationSaves {
             emulation_saves.unmount();
@@ -514,6 +531,7 @@ impl GameSettingsModal {
             TabId::Compatibility => {
                 compatibility.render(access, game, content_w, content_top, window, cx)
             }
+            TabId::HydraPlus => hydra_plus.render(access, game, content_w, window, cx),
         });
         if let Some(settings) = settings {
             crate::big_picture::components::modal::layer_portal(settings);

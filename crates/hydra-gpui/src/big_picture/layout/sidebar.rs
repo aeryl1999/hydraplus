@@ -144,6 +144,12 @@ fn routes() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
             "download-simple",
         ),
         (
+            ids::sidebar_item_ids::SAVES,
+            "Saves",
+            "/saves",
+            "floppy-disk",
+        ),
+        (
             ids::sidebar_item_ids::SETTINGS,
             "Settings",
             "/settings",

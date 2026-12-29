@@ -6,6 +6,7 @@ pub mod button;
 pub mod checkbox;
 pub mod classic_disc;
 pub mod classics_onboarding;
+pub mod compact;
 pub mod content_report;
 pub mod context_menu;
 pub mod cover;

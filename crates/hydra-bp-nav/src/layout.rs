@@ -15,6 +15,7 @@ pub mod sidebar_item_ids {
     pub const CATALOGUE: &str = "big-picture-sidebar-catalogue";
     pub const LIBRARY: &str = "big-picture-sidebar-library";
     pub const DOWNLOADS: &str = "big-picture-sidebar-downloads";
+    pub const SAVES: &str = "big-picture-sidebar-saves";
     pub const SETTINGS: &str = "big-picture-sidebar-settings";
     pub const COMPONENT_LAB: &str = "big-picture-sidebar-component-lab";
 }
@@ -39,6 +40,8 @@ pub const HOME_PAGE_REGION_ID: &str = "home-page";
 pub const CATALOGUE_GRID_REGION_ID: &str = "catalogue-grid";
 pub const LIBRARY_PAGE_REGION_ID: &str = "library-page";
 pub const DOWNLOADS_PAGE_REGION_ID: &str = "downloads-page";
+pub const SAVES_PAGE_REGION_ID: &str = "saves-page";
+pub const SAVES_GAME_PAGE_REGION_ID: &str = "saves-game-page";
 pub const SETTINGS_PAGE_REGION_ID: &str = "settings-page";
 pub const PROFILE_PAGE_REGION_ID: &str = "profile-page";
 pub const GAME_PAGE_REGION_ID: &str = "game-page";
@@ -163,6 +166,10 @@ pub fn get_big_picture_sidebar_item_id_from_pathname(
         return Some(sidebar_item_ids::DOWNLOADS);
     }
 
+    if normalized_pathname.starts_with("/saves") {
+        return Some(sidebar_item_ids::SAVES);
+    }
+
     if normalized_pathname.starts_with("/settings") {
         return Some(sidebar_item_ids::SETTINGS);
     }
@@ -198,6 +205,14 @@ pub fn get_big_picture_content_entry_region_id_from_pathname(
 
     if normalized_pathname.starts_with("/downloads") {
         return Some(DOWNLOADS_PAGE_REGION_ID);
+    }
+
+    if normalized_pathname.starts_with("/saves/") {
+        return Some(SAVES_GAME_PAGE_REGION_ID);
+    }
+
+    if normalized_pathname.starts_with("/saves") {
+        return Some(SAVES_PAGE_REGION_ID);
     }
 
     if normalized_pathname.starts_with("/settings") {

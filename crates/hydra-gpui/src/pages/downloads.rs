@@ -2129,6 +2129,7 @@ fn confirm_delete(id: String, cx: &mut gpui::App) {
             keep_open: false,
             pinned: false,
             on_cancel: None,
+            other: None,
             on_confirm: Box::new(move |checked, _, cx| {
                 let delete_archive = has_archive && checked;
                 // the game shows as deleting meanwhile

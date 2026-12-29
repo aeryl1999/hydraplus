@@ -1,13 +1,14 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, KeyDownEvent,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    ParentElement, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{EditableTextState, TextChanged};
 use hydra_cloud_save::local::{Keep, Period, Settings};
 use hydra_cloud_save::model::GameId;
 
-use super::panel::{FIT, column, small, update_game, update_general};
+use super::panel::{FIT, update_game, update_general};
 use crate::app::{tr, tr_with};
+use crate::components::compact;
 use crate::components::select::{Select, SelectOption};
 use crate::components::text_field::{FieldTheme, text_field, text_state};
 use crate::theme::{self, hex};
@@ -17,8 +18,8 @@ pub(super) const PRESETS: [(&str, Keep); 3] = [
     ("standard", Keep::STANDARD),
     ("more", Keep::MORE),
 ];
-const ALL: &str = "all";
-const CUSTOM: &str = "custom";
+pub(super) const ALL: &str = "all";
+pub(super) const CUSTOM: &str = "custom";
 const MOST: u32 = 999;
 
 pub(super) fn period_name(period: Period) -> SharedString {
@@ -37,7 +38,7 @@ pub(super) fn numbers(keep: &Keep) -> Vec<(SharedString, u32)> {
         .collect()
 }
 
-fn preset(keep: &Keep) -> &'static str {
+pub(super) fn preset(keep: &Keep) -> &'static str {
     if keep.recent == 0 {
         return ALL;
     }
@@ -47,7 +48,7 @@ fn preset(keep: &Keep) -> &'static str {
         .map_or(CUSTOM, |(name, _)| name)
 }
 
-fn preset_name(name: &str) -> SharedString {
+pub(super) fn preset_name(name: &str) -> SharedString {
     tr(&format!("saves.keep_{name}"))
 }
 
@@ -179,45 +180,59 @@ impl KeepBox {
         self.save(keep, cx);
     }
 
-    fn numbers_shown(&self) -> bool {
-        self.keep().recent != 0 && (self.game.is_none() || self.own.is_some())
+    pub(super) fn compact_parts(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>, SharedString) {
+        self.select.compact = true;
+        self.watch_blurs(window, cx);
+        let select = self.select_field(window, cx).into_any_element();
+        let numbers = self.numbers_shown().then(|| self.line(cx));
+        (select, numbers, self.most())
     }
 
-    fn grid(&self, cx: &mut Context<Self>) -> AnyElement {
-        let names: Vec<_> = numbers(&self.keep()).into_iter().map(|(n, _)| n).collect();
-        let id = if self.game.is_some() { "game" } else { "all" };
-        let cell = |i: usize| {
-            column(4.)
-                .flex_1()
-                .min_w_0()
-                .child(small(names[i].clone()))
-                .child(text_field(
-                    SharedString::from(format!("saves-keep-{id}-{i}")),
-                    &self.fields[i],
-                    "0",
-                    FieldTheme::Primary,
-                ))
-        };
-        column(12.)
-            .w_full()
-            .max_w(px(528.))
-            .on_key_down(cx.listener(|s: &mut Self, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "enter" {
-                    s.commit(cx);
-                }
-            }))
-            .children([0, 3].map(|row| {
-                div()
-                    .flex()
-                    .gap(px(12.))
-                    .children((row..row + 3).map(&cell))
+    fn line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let names = numbers(&self.keep());
+        compact::line()
+            .flex_wrap()
+            .justify_between()
+            .py(px(4.))
+            .border_t_1()
+            .border_color(crate::theme::white(0.1))
+            .text_color(theme::with_alpha(hex(theme::BODY), 0.7))
+            .on_key_down(cx.listener(Self::enter))
+            .children(names.into_iter().enumerate().map(|(i, (name, _))| {
+                div().flex().items_center().gap(px(6.)).child(name).child(
+                    text_field(
+                        SharedString::from(format!("saves-keep-line-{i}")),
+                        &self.fields[i],
+                        "0",
+                        FieldTheme::Primary,
+                    )
+                    .w(px(46.))
+                    .min_h(px(26.))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(6.)),
+                )
             }))
             .into_any_element()
     }
+
+    fn enter(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "enter" {
+            self.commit(cx);
+        }
+    }
+
+    fn numbers_shown(&self) -> bool {
+        self.keep().recent != 0 && (self.game.is_none() || self.own.is_some())
+    }
 }
 
-impl Render for KeepBox {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl KeepBox {
+    fn watch_blurs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.blurs.is_empty() {
             let handles = self.fields.each_ref().map(|f| f.read(cx).focus_handle(cx));
             self.blurs = handles
@@ -225,6 +240,13 @@ impl Render for KeepBox {
                 .map(|h| cx.on_blur(h, window, |s: &mut Self, _, cx| s.commit(cx)))
                 .collect();
         }
+    }
+
+    fn select_field(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let keep = self.keep();
         let mut options = Vec::new();
         if self.game.is_some() {
@@ -252,7 +274,7 @@ impl Render for KeepBox {
         } else {
             "saves-limit"
         };
-        let select = self.select.render_with(
+        self.select.render_with(
             id,
             &options,
             value,
@@ -262,19 +284,17 @@ impl Render for KeepBox {
             cx,
             |s: &mut Self| &mut s.select,
             |s: &mut Self, value, _, cx| s.picked(&value, cx),
-        );
-        let most = match keep.most() {
+        )
+    }
+
+    fn most(&self) -> SharedString {
+        match self.keep().most() {
             Some(most) => tr_with(
                 "saves.keep_most",
                 &[("count", most.to_string().as_str().into())],
             ),
             None => tr("saves.keep_all_text"),
-        };
-        column(8.)
-            .text_color(hex(theme::BODY))
-            .child(div().flex().child(select))
-            .when(self.numbers_shown(), |d| d.child(self.grid(cx)))
-            .child(small(most))
+        }
     }
 }
 

@@ -46,6 +46,16 @@ fn fit_field(widths: impl Iterator<Item = (f32, Option<f32>)>) -> f32 {
     widest + 12.0 + 28.0 + 2.0
 }
 
+fn slot(fit_width: Option<f32>, field: AnyElement, list: Option<AnyElement>) -> gpui::Div {
+    div()
+        .map(|d| match fit_width {
+            Some(w) => d.w(px(w)).max_w_full().flex_none(),
+            None => d.w_full(),
+        })
+        .child(field)
+        .children(list)
+}
+
 /// A label's width in the field's 14px text.
 fn label_width(text: &SharedString, window: &Window) -> f32 {
     let run = gpui::TextRun {
@@ -90,6 +100,7 @@ impl SelectOption {
 /// The open/hover state a view keeps for each select it shows.
 #[derive(Default)]
 pub struct Select {
+    pub compact: bool,
     pub open: bool,
     hovered: Option<usize>,
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -131,6 +142,13 @@ fn type_ahead(
 }
 
 impl Select {
+    pub fn compact() -> Self {
+        Select {
+            compact: true,
+            ..Select::default()
+        }
+    }
+
     pub fn close(&mut self) {
         if self.open
             && let Some(motion) = self.motion.as_mut()
@@ -311,16 +329,13 @@ impl Select {
             .id(id)
             .when(!disabled, |d| d.track_focus(&focus))
             .relative()
-            .h(px(40.))
-            .map(|d| match fit_width {
-                Some(w) => d.w(px(w)).max_w_full().flex_none(),
-                None => d.w_full(),
-            })
+            .h(px(if self.compact { 26. } else { 40. }))
+            .w_full()
             .when(disabled, |d| {
                 d.opacity(theme::DISABLED_OPACITY)
                     .cursor(gpui::CursorStyle::OperationNotAllowed)
             })
-            .rounded(px(8.))
+            .rounded(px(if self.compact { 6. } else { 8. }))
             .border_1()
             .border_color(if open || focused {
                 hex(0xdadbe1)
@@ -410,7 +425,7 @@ impl Select {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(8.))
+                    .rounded(px(if self.compact { 6. } else { 8. }))
                     .bg(hex(theme::DARK_BACKGROUND))
                     .flex()
                     .items_center()
@@ -465,7 +480,7 @@ impl Select {
                         )
                         .absolute()
                         .right(px(11.))
-                        .top(px(16.))
+                        .top(px(if self.compact { 9. } else { 16. }))
                         .w(px(10.))
                         .h(px(6.))
                         // it turns over with the list
@@ -477,10 +492,10 @@ impl Select {
             .into_any_element();
         // open, or fading out after a close
         if motion.is_none() {
-            return field;
+            return slot(fit_width, field, None).into_any_element();
         }
         let Some(anchor) = self.anchor.get() else {
-            return field;
+            return slot(fit_width, field, None).into_any_element();
         };
         let closing = !open;
         let hovered = self.hovered;
@@ -577,11 +592,8 @@ impl Select {
             .flex_1()
             .min_h_0(),
         );
-        div()
-            .size_full()
-            .child(field)
-            .child(window_layer(window, priority::MENU, popup))
-            .into_any_element()
+        let list = window_layer(window, priority::MENU, popup);
+        slot(fit_width, field, Some(list)).into_any_element()
     }
 }
 
@@ -593,6 +605,19 @@ mod properties {
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn opening_the_list_keeps_the_fields_place(fit in prop::option::of(1.0f32..2000.0)) {
+            let empty = || div().into_any_element();
+            let mut closed = slot(fit, empty(), None);
+            let mut open = slot(fit, empty(), Some(empty()));
+            prop_assert_eq!(closed.style(), open.style());
+            let width = open.style().size.width;
+            match fit {
+                Some(w) => prop_assert_eq!(width, Some(px(w).into())),
+                None => prop_assert_eq!(width, Some(gpui::relative(1.).into())),
+            }
+        }
+
         /// The bug: "100 (Global default)" showed as "... (Global default)".
         #[test]
         fn every_option_fits_after_rounding(

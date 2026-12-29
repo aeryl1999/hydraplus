@@ -58,6 +58,52 @@ pub struct Questions {
     opener: crate::components::focus::Opener,
 }
 
+pub(crate) struct HeldLaunch {
+    pub title: SharedString,
+    pub text: SharedString,
+    pub sides: Vec<Side>,
+    pub choose: bool,
+    pub answers: Vec<(SharedString, Answer)>,
+}
+
+fn answers_to(launch: &Launch, picked: usize) -> Option<Vec<Answer>> {
+    Some(match launch {
+        Launch::Ready => return None,
+        Launch::Missing(side) => vec![Answer::From(None), Answer::From(side.id.clone())],
+        Launch::Arriving(_) => vec![Answer::GoAhead],
+        Launch::Choose(sides) => vec![Answer::From(sides.get(picked)?.id.clone())],
+    })
+}
+
+pub(crate) fn held_launch(title: &str, launch: &Launch, picked: usize) -> Option<HeldLaunch> {
+    let answers = answers_to(launch, picked)?;
+    let (key, sides, labels) = match launch {
+        Launch::Ready => return None,
+        Launch::Missing(side) => (
+            "missing",
+            vec![side.clone()],
+            vec![tr("saves.start_over"), tr("saves.restore")],
+        ),
+        Launch::Arriving(side) => (
+            "arriving",
+            vec![side.clone()],
+            vec![tr("saves.start_anyway")],
+        ),
+        Launch::Choose(sides) => {
+            let device = sides.get(picked)?.device_name.as_str().into();
+            let label = tr_with("saves.continue_with", &[("device", device)]);
+            ("which", sides.clone(), vec![label])
+        }
+    };
+    Some(HeldLaunch {
+        title: tr_with(&format!("saves.{key}"), &[("game", title.into())]),
+        text: tr(&format!("saves.{key}_text")),
+        sides,
+        choose: matches!(launch, Launch::Choose(_)),
+        answers: labels.into_iter().zip(answers).collect(),
+    })
+}
+
 struct QuestionsGlobal(Entity<Questions>);
 
 impl Global for QuestionsGlobal {}
@@ -392,25 +438,14 @@ impl Questions {
         }
     }
 
-    fn sides(&self, sides: &[Side], picked: usize, cx: &mut Context<Self>) -> AnyElement {
-        let chosen = sides.get(picked);
-        let from = chosen.and_then(|s| s.id.clone());
-        let label = match chosen {
-            Some(side) => tr_with(
-                "saves.continue_with",
-                &[("device", side.device_name.as_str().into())],
-            ),
-            None => tr("saves.continue"),
-        };
+    fn held(&self, held: HeldLaunch, picked: usize, cx: &mut Context<Self>) -> AnyElement {
+        let choose = held.choose;
+        let last = held.answers.len() - 1;
         column(16.)
+            .child(div().text_color(hex(theme::BODY)).child(held.text))
             .child(
-                div()
-                    .text_color(hex(theme::BODY))
-                    .child(tr("saves.which_text")),
-            )
-            .child(
-                column(8.).children(sides.iter().enumerate().map(|(i, side)| {
-                    let on = i == picked;
+                column(8.).children(held.sides.iter().enumerate().map(|(i, side)| {
+                    let on = choose && i == picked;
                     div()
                         .id(SharedString::from(format!("saves-side-{i}")))
                         .p(px(14.))
@@ -421,40 +456,60 @@ impl Questions {
                         } else {
                             theme::border()
                         })
-                        .bg(white(if on { 0.06 } else { 0.02 }))
-                        .transitions(|t| {
-                            t.bg(millis(200).with_easing(ease))
-                                .border_color(millis(200).with_easing(ease))
-                        })
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
-                            if let Some((Question::Save { picked, .. }, _)) = q.open.as_mut() {
-                                *picked = i;
-                                cx.notify();
-                            }
-                        }))
-                        .map(crate::components::focus::keyboard_button)
                         .flex()
                         .items_center()
                         .gap(px(14.))
-                        .child(
-                            svg()
-                                .path(icon("ph-monitor"))
-                                .size(px(20.))
-                                .flex_none()
-                                .text_color(hex(theme::MUTED)),
-                        )
+                        .when(choose, |d| {
+                            d.bg(white(if on { 0.06 } else { 0.02 }))
+                                .transitions(|t| {
+                                    t.bg(millis(200).with_easing(ease))
+                                        .border_color(millis(200).with_easing(ease))
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                                    if let Some((Question::Save { picked, .. }, _)) =
+                                        q.open.as_mut()
+                                    {
+                                        *picked = i;
+                                        cx.notify();
+                                    }
+                                }))
+                                .map(crate::components::focus::keyboard_button)
+                                .child(
+                                    svg()
+                                        .path(icon("ph-monitor"))
+                                        .size(px(20.))
+                                        .flex_none()
+                                        .text_color(hex(theme::MUTED)),
+                                )
+                        })
                         .child(side_text(side))
                 })),
             )
             .child(
-                actions().child(self.dont_start(cx)).child(
-                    button("saves-continue", ButtonTheme::Primary)
-                        .label(label)
-                        .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
-                            q.answer(Answer::From(from.clone()), cx)
-                        })),
-                ),
+                actions()
+                    .child(
+                        button("saves-dont-start", ButtonTheme::Outline)
+                            .label(tr("saves.dont_start"))
+                            .on_click(cx.listener(|q: &mut Questions, _, _, cx| q.close(cx))),
+                    )
+                    .children(
+                        held.answers
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (label, answer))| {
+                                let theme = if i == last {
+                                    ButtonTheme::Primary
+                                } else {
+                                    ButtonTheme::Outline
+                                };
+                                button(SharedString::from(format!("saves-answer-{i}")), theme)
+                                    .label(label)
+                                    .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                                        q.answer(answer.clone(), cx)
+                                    }))
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -571,59 +626,6 @@ impl Questions {
             )
             .into_any_element()
     }
-
-    fn dont_start(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        button("saves-dont-start", ButtonTheme::Outline)
-            .label(tr("saves.dont_start"))
-            .on_click(cx.listener(|q: &mut Questions, _, _, cx| q.close(cx)))
-    }
-
-    /// One snapshot, and two ways to go on.
-    #[allow(clippy::too_many_arguments)]
-    fn one(
-        &self,
-        text: SharedString,
-        side: &Side,
-        other: (SharedString, Answer),
-        main: Option<(SharedString, Answer)>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (other_label, other) = other;
-        let other_theme = if main.is_some() {
-            ButtonTheme::Outline
-        } else {
-            ButtonTheme::Primary
-        };
-        column(16.)
-            .child(div().text_color(hex(theme::BODY)).child(text))
-            .child(
-                div()
-                    .p(px(14.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme::border())
-                    .child(side_text(side)),
-            )
-            .child(
-                actions()
-                    .child(self.dont_start(cx))
-                    .child(
-                        button("saves-other", other_theme)
-                            .label(other_label)
-                            .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
-                                q.answer(other.clone(), cx)
-                            })),
-                    )
-                    .children(main.map(|(label, answer)| {
-                        button("saves-main", ButtonTheme::Primary)
-                            .label(label)
-                            .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
-                                q.answer(answer.clone(), cx)
-                            }))
-                    })),
-            )
-            .into_any_element()
-    }
 }
 
 fn column(gap: f32) -> gpui::Div {
@@ -648,11 +650,7 @@ fn side_text(side: &Side) -> gpui::Div {
             div()
                 .text_size(px(theme::HINT_SIZE))
                 .text_color(hex(theme::BODY))
-                .child(format!(
-                    "{} · {}",
-                    super::when(&side.at),
-                    super::side_details(side)
-                )),
+                .child(super::side_details(side)),
         )
 }
 
@@ -721,37 +719,10 @@ impl Render for Questions {
                 picked,
                 ..
             } => {
-                let game = [("game", title.as_str().into())];
-                match launch {
-                    Launch::Missing(side) => (
-                        tr_with("saves.missing", &game),
-                        None,
-                        self.one(
-                            tr("saves.missing_text"),
-                            side,
-                            (tr("saves.start_over"), Answer::From(None)),
-                            Some((tr("saves.restore"), Answer::From(side.id.clone()))),
-                            cx,
-                        ),
-                    ),
-                    Launch::Arriving(side) => (
-                        tr_with("saves.arriving", &game),
-                        None,
-                        self.one(
-                            tr("saves.arriving_text"),
-                            side,
-                            (tr("saves.start_anyway"), Answer::GoAhead),
-                            None,
-                            cx,
-                        ),
-                    ),
-                    Launch::Choose(sides) => (
-                        tr_with("saves.which", &game),
-                        None,
-                        self.sides(sides, *picked, cx),
-                    ),
-                    Launch::Ready => return div().into_any_element(),
-                }
+                let Some(held) = held_launch(title, launch, *picked) else {
+                    return div().into_any_element();
+                };
+                (held.title.clone(), None, self.held(held, *picked, cx))
             }
         };
         let weak = cx.entity().downgrade();
@@ -782,5 +753,34 @@ impl Render for Questions {
             }))
             .child(frame)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn the_answer_is_the_save_on_screen(
+            ids in prop::collection::vec(prop::option::of("[a-z0-9]{1,8}"), 1..5),
+            picked in 0usize..6,
+        ) {
+            let sides: Vec<Side> = ids.iter().map(|id| Side {
+                id: id.clone(),
+                device_name: "pc".into(),
+                at: String::new(),
+                files: 1,
+                size: 1,
+            }).collect();
+            let choose = answers_to(&Launch::Choose(sides.clone()), picked);
+            let expected = ids.get(picked).map(|id| vec![Answer::From(id.clone())]);
+            prop_assert_eq!(choose, expected);
+            let missing = answers_to(&Launch::Missing(sides[0].clone()), picked).unwrap();
+            prop_assert_eq!(missing.last(), Some(&Answer::From(ids[0].clone())));
+            let arriving = answers_to(&Launch::Arriving(sides[0].clone()), picked).unwrap();
+            prop_assert_eq!(arriving, vec![Answer::GoAhead]);
+        }
     }
 }

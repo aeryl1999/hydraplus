@@ -6,6 +6,7 @@
 //! `questions` what is asked over the window: where the folder goes, and
 //! which save to continue.
 
+pub mod choices;
 mod keep;
 mod page;
 mod panel;
@@ -25,13 +26,21 @@ use hydra_cloud_save::model::GameId;
 use serde_json::Value;
 
 use crate::app::{self, tr, tr_with};
-use crate::components::toast;
+use crate::services::hydra_toast as toast;
 use crate::services::notify;
 use crate::{nav, shell, ui_thread};
 
 pub use page::SavesPage;
-pub use panel::{game_panel, settings_panel};
+pub(crate) use page::read;
+pub(crate) use panel::{
+    NOTE_LENGTH, SnapshotRow, Snapshots, add_folder, big_picture_panel, big_picture_settings,
+    changed, exclude, picker, remove_folder, update_game, update_general, with_big_picture_list,
+    with_location,
+};
+pub use panel::{game_panel, general, settings_panel};
 pub use questions::entity;
+pub(crate) use questions::{HeldLaunch, held_launch};
+pub(crate) use reload::Reload;
 
 /// Games write their last save while they shut down.
 const AFTER_CLOSE: Duration = Duration::from_secs(2);
@@ -260,6 +269,42 @@ pub fn take_now(id: GameId) {
     });
 }
 
+pub fn use_or_create_folder(folder: std::path::PathBuf, cx: &mut App) {
+    let name = tr("saves.folder_name").to_string();
+    ui_thread::spawn_local(
+        cx,
+        move || {
+            let ctx = hydra_cloud_save::ctx::try_ctx()
+                .ok_or_else(|| hydra_cloud_save::Error::new("local_saves_no_context"))?;
+            match local::use_folder(&ctx, &folder, false) {
+                Err(e) if e.contains("local_saves_not_a_save_folder") => {
+                    let inside = folder.join(name);
+                    local::use_folder(&ctx, &inside, false)
+                        .or_else(|_| local::use_folder(&ctx, &inside, true))
+                        .map(|()| inside)
+                }
+                opened => opened.map(|()| folder),
+            }
+        },
+        |result, cx| {
+            match result {
+                Ok(folder) => {
+                    std::thread::spawn(crate::screenshots::input::restart);
+                    toast::success(
+                        tr_with(
+                            "saves.folder_set",
+                            &[("folder", folder.to_string_lossy().as_ref().into())],
+                        ),
+                        cx,
+                    );
+                }
+                Err(error) => failed("folder", tr("saves.settings_failed"), &error, cx),
+            }
+            panel::changed(cx);
+        },
+    );
+}
+
 /// The folder's trouble, not one game's: every other game would fail too.
 fn folder_trouble(error: &hydra_cloud_save::Error) -> bool {
     [
@@ -342,8 +387,8 @@ pub fn take_running() {
 
 /// What the user answered to a question that held a launch; the launch they
 /// asked for then finds it here.
-#[derive(Clone, Debug)]
-enum Answer {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Answer {
     /// Continue from this snapshot; None: from the saves on this PC.
     From(Option<String>),
     /// Don't wait for the snapshot that is arriving.
@@ -358,7 +403,7 @@ fn answers<T>(f: impl FnOnce(&mut HashMap<String, Answer>) -> T) -> T {
 }
 
 /// `answer`, then the launch again.
-fn play_with(id: &GameId, answer: Answer, cx: &mut App) {
+pub(crate) fn play_with(id: &GameId, answer: Answer, cx: &mut App) {
     answers(|a| a.insert(id.level_key(), answer));
     crate::services::games::play(&id.shop, &id.object_id, cx);
 }
@@ -391,6 +436,9 @@ pub fn before_launch(ctx: &Ctx, id: &GameId, executable: &str, prepared: &Prepar
         Ok(question) => {
             let id = id.clone();
             ui_thread::invoke(move |cx| {
+                if crate::big_picture::ask_save(&id, &title, &question, cx) {
+                    return;
+                }
                 let path = format!(
                     "/game/{}/{}?title={}",
                     id.shop,
@@ -398,9 +446,6 @@ pub fn before_launch(ctx: &Ctx, id: &GameId, executable: &str, prepared: &Prepar
                     nav::encode(&title)
                 );
                 shell::focus_main_and_navigate(path, cx);
-                if crate::big_picture::is_open() {
-                    crate::big_picture::saves_question(cx);
-                }
                 questions::ask_save(id, title, question, cx);
             });
             false
@@ -419,7 +464,7 @@ pub fn before_launch(ctx: &Ctx, id: &GameId, executable: &str, prepared: &Prepar
 
 // ---- how things read ----
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     crate::data::format_bytes(bytes as f64)
 }
 
@@ -439,8 +484,14 @@ pub(crate) fn when(iso: &str) -> SharedString {
     }
 }
 
-fn side_details(side: &Side) -> SharedString {
-    format!("{} · {}", files(side.files), size(side.size)).into()
+pub(crate) fn side_details(side: &Side) -> SharedString {
+    format!(
+        "{} · {} · {}",
+        when(&side.at),
+        files(side.files),
+        size(side.size)
+    )
+    .into()
 }
 
 fn files(count: usize) -> SharedString {
