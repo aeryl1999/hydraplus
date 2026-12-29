@@ -650,12 +650,38 @@ pub fn steam_live_since() -> i64 {
     *STEAM_LIVE_SINCE.get_or_init(achievement_formats::now_ms)
 }
 
+pub fn keep_steam_live_since(db: &hydra_db::Db) {
+    STEAM_LIVE_SINCE.get_or_init(|| stored_live_since(db));
+}
+
+fn stored_live_since(db: &hydra_db::Db) -> i64 {
+    let now = achievement_formats::now_ms();
+    if let Some(since) = db
+        .get::<i64>(hydra_db::keys::STEAM_ACHIEVEMENTS_SINCE)
+        .filter(|since| (1..=now).contains(since))
+    {
+        return since;
+    }
+    if let Err(error) = db.put(hydra_db::keys::STEAM_ACHIEVEMENTS_SINCE, &now) {
+        log::warn!(target: "achievements", "could not keep the first Steam check's date: {error}");
+    }
+    now
+}
+
+pub fn parse_steam_history(path: &Path, source: AchievementSource) -> Vec<Unlock> {
+    parse_since(path, source, 1).unwrap_or_default()
+}
+
 /// Reads one achievement file. Never fails; unreadable files give nothing.
 pub fn parse(path: &Path, source: AchievementSource) -> Vec<Unlock> {
     parse_checked(path, source).unwrap_or_default()
 }
 
 pub fn parse_checked(path: &Path, source: AchievementSource) -> Option<Vec<Unlock>> {
+    parse_since(path, source, steam_live_since())
+}
+
+fn parse_since(path: &Path, source: AchievementSource, since: i64) -> Option<Vec<Unlock>> {
     if !path.exists() {
         return Some(Vec::new());
     }
@@ -736,7 +762,7 @@ pub fn parse_checked(path: &Path, source: AchievementSource) -> Option<Vec<Unloc
         Ok(Some(list)) => Some(
             list.into_iter()
                 .filter(|u| !u.name.trim().is_empty())
-                .filter(|u| !live_only || u.unlock_time >= steam_live_since())
+                .filter(|u| !live_only || u.unlock_time >= since)
                 .collect(),
         ),
         Ok(None) => {
@@ -746,6 +772,68 @@ pub fn parse_checked(path: &Path, source: AchievementSource) -> Option<Vec<Unloc
         Err(error) => {
             log::warn!(target: "achievements", "Error parsing {source:?} - {}: {error}", path.display());
             Some(Vec::new())
+        }
+    }
+}
+
+#[cfg(test)]
+mod steam_history_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn the_first_check_date_is_kept(stored in any::<Option<i64>>()) {
+            let db = crate::steam_import::temp_db("since");
+            if let Some(stored) = stored {
+                db.put(hydra_db::keys::STEAM_ACHIEVEMENTS_SINCE, &stored).unwrap();
+            }
+            let before = achievement_formats::now_ms();
+            let first = stored_live_since(&db);
+            match stored.filter(|since| (1..=before).contains(since)) {
+                Some(stored) => prop_assert_eq!(first, stored),
+                None => prop_assert!(first >= before),
+            }
+            prop_assert_eq!(stored_live_since(&db), first);
+        }
+
+        #[test]
+        fn history_has_every_dated_unlock_and_the_live_check_only_new_ones(
+            rows in prop::collection::vec((any::<bool>(), 0i64..2_000_000_000), 0..20),
+            since in 1i64..2_000_000_000,
+        ) {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "hydra-history-{}-{}.json",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ));
+            let list: Vec<Value> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, (achieved, time))| {
+                    serde_json::json!({
+                        "strID": format!("A{i}"), "bAchieved": achieved, "rtUnlocked": time
+                    })
+                })
+                .collect();
+            let cache = serde_json::json!([["achievements", { "data": { "vecHighlight": list } }]]);
+            std::fs::write(&path, cache.to_string()).unwrap();
+            let names = |list: Vec<Unlock>| list.into_iter().map(|u| u.name).collect::<Vec<_>>();
+            let history = names(parse_steam_history(&path, AchievementSource::Steam));
+            let live = names(parse_since(&path, AchievementSource::Steam, since * 1000).unwrap());
+            let _ = std::fs::remove_file(&path);
+            let expected = |from: i64| {
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, (achieved, time))| *achieved && *time >= from)
+                    .map(|(i, _)| format!("A{i}"))
+                    .collect::<Vec<_>>()
+            };
+            prop_assert_eq!(history, expected(1));
+            prop_assert_eq!(live, expected(since));
         }
     }
 }

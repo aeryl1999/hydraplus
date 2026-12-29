@@ -236,7 +236,7 @@ pub fn is_playable(game: &LibraryGame) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|discs| !discs.is_empty());
     }
-    game.flag("executablePath")
+    game.flag("executablePath") || game.launches_through_steam()
 }
 
 pub fn matches_secondary_filter(game: &LibraryGame, filter: SecondaryFilter) -> bool {

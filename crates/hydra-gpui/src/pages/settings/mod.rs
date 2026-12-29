@@ -73,6 +73,7 @@ fn categories(cx: &gpui::App) -> Vec<(&'static str, SharedString, &'static str)>
     list.push(("emulation", tr("settings.emulation"), "classics"));
     // Hydra+'s own settings: every new feature of this fork goes here
     list.push(("saves", tr("saves.title"), "hydraplus"));
+    list.push(("steam_import", tr("steam_import.title"), "hydraplus"));
     list
 }
 
@@ -86,6 +87,7 @@ fn category_icon(id: &str) -> &'static str {
         "screenshots" => "camera",
         "integrations" => "cloud",
         "saves" => "history",
+        "steam_import" => "steam-logo",
         "compatibility" => "wrench",
         "account_privacy" => "shield-check",
         _ => "gamepad-2",
@@ -1997,6 +1999,7 @@ impl Render for SettingsPage {
         let panel = match self.category {
             "general" => Some(self.general(window, cx)),
             "saves" => Some(crate::saves::settings_panel(cx)),
+            "steam_import" => Some(crate::services::steam_import::settings_panel()),
             "downloads" => Some(self.downloads(window, cx)),
             "notifications" => Some(self.notifications(window, cx)),
             "content_gameplay" => Some(self.content(cx)),

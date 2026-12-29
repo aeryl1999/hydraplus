@@ -58,6 +58,9 @@ pulldown-cmark.workspace = true
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 
+[dev-dependencies]
+proptest = "1"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

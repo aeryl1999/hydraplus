@@ -562,6 +562,7 @@ fn main() {
                 services::download_sources::init();
                 // the Steam library watch (installs and uninstalls Steam makes)
                 services::steam_install_watch::watch_libraries();
+                services::steam_import::startup();
                 // the screenshots (the hotkey, captures, uploads)
                 screenshots::init();
                 game_overlay::start(cx);

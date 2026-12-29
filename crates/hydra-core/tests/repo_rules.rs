@@ -22,7 +22,12 @@ fn packages_are_built_only_when_asked() {
         .expect("an `on:` block");
     assert_eq!(
         on,
-        "  workflow_dispatch:\n  push:\n    tags: [\"hydraplus-*\"]"
+        concat!(
+            "  workflow_dispatch:\n    inputs:\n      description:\n",
+            "        description: The release's description, in Markdown\n",
+            "        required: true\n        type: string\n",
+            "  push:\n    tags: [\"hydraplus-*\", \"!hydraplus-*.rc*\"]"
+        )
     );
 }
 

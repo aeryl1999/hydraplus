@@ -120,6 +120,9 @@ impl Pages {
                 }
             });
         }
+        if location.route() == Route::Library {
+            crate::services::steam_import::library_opened();
+        }
         // a page that isn't routed any more unmounts
         if location.route() != Route::Home {
             self.home.unmount();

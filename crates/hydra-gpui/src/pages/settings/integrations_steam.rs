@@ -153,6 +153,11 @@ fn refresh(options: Refresh, cx: &mut App) {
                         if !connected {
                             s.steam.did_auto_start = false;
                         }
+                        if s.steam.status.connected != status.connected
+                            || s.steam.status.steam_id64 != status.steam_id64
+                        {
+                            crate::services::steam_import::linked_account_changed(status.connected);
+                        }
                         s.steam.status = status.clone();
                     });
 

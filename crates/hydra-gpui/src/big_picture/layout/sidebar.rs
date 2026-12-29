@@ -181,23 +181,12 @@ fn compare_by_date(a: &LibraryGame, b: &LibraryGame, key: &str) -> std::cmp::Ord
     }
 }
 
-/// The game can launch: a Classics game with a disc, else an executable.
-fn is_playable(game: &LibraryGame) -> bool {
-    if game.shop() == "launchbox" {
-        return game
-            .get("discs")
-            .and_then(|d| d.as_array())
-            .is_some_and(|d| !d.is_empty());
-    }
-    game.str("executablePath").is_some_and(|p| !p.is_empty())
-}
-
 /// The games `filter` keeps: indexes into `games`.
 fn filter_games(games: &[LibraryGame], filter: LibraryFilter) -> Vec<usize> {
     let mut indexes: Vec<usize> = match filter {
         LibraryFilter::All => (0..games.len()).collect(),
         LibraryFilter::ReadyToPlay => (0..games.len())
-            .filter(|&i| is_playable(&games[i]))
+            .filter(|&i| hydra_bp_data::library_page::is_playable(&games[i]))
             .collect(),
         LibraryFilter::Favorites => (0..games.len())
             .filter(|&i| games[i].flag("favorite"))

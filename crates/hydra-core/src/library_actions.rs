@@ -466,6 +466,7 @@ pub fn merge_play_time(local: &Obj, remote: &Value) -> (f64, f64, f64) {
         }
     }
     let (hydra, steam, epic) = remote_play_time_parts(&remote);
+    let steam = crate::steam_local_playtime::keep_local(local, &remote, steam);
     let local_hydra = local
         .get("playTimeInMilliseconds")
         .and_then(Value::as_f64)

@@ -32,9 +32,8 @@ use crate::restore_plan;
 use crate::snapshot::{self, LocalSnapshot, SourceFile};
 use crate::{custom_path_store, util};
 
-pub use store::{Entry, Kind, Note, Seen, Snapshot, Store};
+pub use store::{Cause, Entry, Keep, Kind, Note, Period, Seen, Snapshot, Store};
 
-pub const DEFAULT_LIMIT: u32 = 10;
 /// Minutes between the snapshots of a game that is running.
 pub const DEFAULT_TIMER: u32 = 30;
 /// A snapshot this big is worth a word: mods or caches are likely in it.
@@ -53,8 +52,9 @@ pub struct Settings {
     pub asked: bool,
     pub device: String,
     pub device_name: String,
-    /// Automatic snapshots kept per game; 0 keeps all.
+    /// The newest automatic snapshots kept per game; 0 keeps all.
     pub limit: u32,
+    pub timeline: [u32; 5],
     /// Settings files are snapshotted too.
     pub settings_files: bool,
     /// Minutes between snapshots while a game runs; 0: none.
@@ -71,6 +71,7 @@ pub struct GameSettings {
     pub off: bool,
     /// Instead of the general limit.
     pub limit: Option<u32>,
+    pub timeline: Option<[u32; 5]>,
     /// Instead of the general setting.
     pub settings_files: Option<bool>,
     /// Instead of the general timer.
@@ -85,6 +86,23 @@ pub struct GameSettings {
     fresh: bool,
 }
 
+impl GameSettings {
+    pub fn keep(&self, general: &Settings) -> Option<Keep> {
+        if self.limit.is_none() && self.timeline.is_none() {
+            return None;
+        }
+        Some(Keep {
+            recent: self.limit.unwrap_or(general.limit),
+            periods: self.timeline.unwrap_or(general.timeline),
+        })
+    }
+
+    pub fn set_keep(&mut self, keep: Option<Keep>) {
+        self.limit = keep.map(|k| k.recent);
+        self.timeline = keep.map(|k| k.periods);
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -92,7 +110,8 @@ impl Default for Settings {
             asked: false,
             device: uuid::Uuid::new_v4().simple().to_string(),
             device_name: util::hostname().unwrap_or_else(|| "PC".into()),
-            limit: DEFAULT_LIMIT,
+            limit: Keep::STANDARD.recent,
+            timeline: Keep::STANDARD.periods,
             settings_files: false,
             timer: DEFAULT_TIMER,
             games: BTreeMap::new(),
@@ -109,8 +128,20 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    pub fn limit_of(&self, game: &GameId) -> u32 {
-        self.game(game).limit.unwrap_or(self.limit)
+    pub fn keep(&self) -> Keep {
+        Keep {
+            recent: self.limit,
+            periods: self.timeline,
+        }
+    }
+
+    pub fn set_keep(&mut self, keep: Keep) {
+        self.limit = keep.recent;
+        self.timeline = keep.periods;
+    }
+
+    pub fn keep_of(&self, game: &GameId) -> Keep {
+        self.game(game).keep(self).unwrap_or_else(|| self.keep())
     }
 
     /// Minutes between the game's snapshots while it runs; 0: none, which
@@ -220,9 +251,9 @@ pub fn set_note(ctx: &Ctx, game: &GameId, id: &str, note: &Note) -> Result<()> {
     require(ctx)?.put_note(game, id, note)
 }
 
-pub fn delete(ctx: &Ctx, game: &GameId, id: &str) -> Result<()> {
+pub fn delete(ctx: &Ctx, game: &GameId, ids: &[String]) -> Result<()> {
     let _work = lock(&WORK);
-    remove(ctx, &require(ctx)?, game, &[id.to_string()])
+    remove(ctx, &require(ctx)?, game, ids)
 }
 
 fn remove(ctx: &Ctx, store: &Store, game: &GameId, ids: &[String]) -> Result<()> {
@@ -461,16 +492,24 @@ pub enum Taken {
     NoSaves,
 }
 
-pub fn take(ctx: &Ctx, game: &GameId, kind: Kind) -> Result<Taken> {
+pub fn take(ctx: &Ctx, game: &GameId) -> Result<Taken> {
     let _work = lock(&WORK);
     let store = require(ctx)?;
     let context = context::game_context(ctx, game, None)?;
-    let taken = take_with(ctx, &store, game, &context, kind, None)?;
-    if kind == Kind::Automatic {
-        let entries = store.list(game)?.entries;
-        let old = store::over_limit(&entries, settings(ctx).limit_of(game));
-        remove(ctx, &store, game, &old)?;
-    }
+    take_with(ctx, &store, game, &context, Kind::Manual, None, None)
+}
+
+pub fn take_automatic(ctx: &Ctx, game: &GameId, cause: Cause) -> Result<Taken> {
+    let _work = lock(&WORK);
+    let store = require(ctx)?;
+    let context = context::game_context(ctx, game, None)?;
+    let automatic = Kind::Automatic;
+    let taken = take_with(ctx, &store, game, &context, automatic, Some(cause), None)?;
+    let entries = store.list(game)?.entries;
+    let settings = settings(ctx);
+    let keep = settings.keep_of(game);
+    let old = store::over_limit(&entries, &settings.device, &keep, &chrono::Local);
+    remove(ctx, &store, game, &old)?;
     Ok(taken)
 }
 
@@ -480,6 +519,7 @@ fn take_with(
     game: &GameId,
     context: &GameContext,
     kind: Kind,
+    cause: Option<Cause>,
     restoring: Option<&Snapshot>,
 ) -> Result<Taken> {
     let settings = settings(ctx);
@@ -549,6 +589,7 @@ fn take_with(
             ),
             created_at: now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
             kind,
+            cause,
             restoring: restoring.map(|s| s.created_at.clone()),
             device: settings.device.clone(),
             device_name: settings.device_name.clone(),
@@ -630,6 +671,7 @@ fn restore_with(
         game,
         context,
         Kind::BeforeRestore,
+        None,
         Some(snapshot),
     )?;
     let temp = ctx
@@ -940,7 +982,7 @@ pub fn choose(
         g.fresh = id.is_none();
     })?;
     // with several heads this adds the one that replaces them all
-    take_with(ctx, &store, game, &context, Kind::Automatic, None)?;
+    take_with(ctx, &store, game, &context, Kind::Automatic, None, None)?;
     Ok(())
 }
 

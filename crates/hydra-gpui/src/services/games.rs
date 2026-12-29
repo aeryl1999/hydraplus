@@ -298,6 +298,10 @@ pub fn play_member(
             .as_ref()
             .and_then(|g| g.get("epicInstallation"))
             .is_some_and(|i| !i.is_null());
+    super::steam_import::before_launch(game.as_ref());
+    if super::steam_import::play_through_steam(game.as_ref()) {
+        return;
+    }
     // the game launcher window
     crate::game_launcher::open(shop, object_id, cx);
     if managed_epic {

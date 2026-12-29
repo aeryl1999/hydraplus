@@ -89,7 +89,7 @@ fn brand(text: &str) -> String {
 
 /// Strings about the Hydra team, its partner or its accounts: "Hydra+" would
 /// make them untrue.
-const ABOUT_HYDRA: [&str; 12] = [
+const ABOUT_HYDRA: [&str; 14] = [
     "game_details.instant_gaming_partner",
     "settings.show_instant_gaming_prices_hint",
     "chat_window.official_account",
@@ -102,6 +102,8 @@ const ABOUT_HYDRA: [&str; 12] = [
     "settings.epic_error_account_in_use",
     "settings.epic_error_api",
     "settings.steam_account_already_linked",
+    "steam_import.history_text",
+    "steam_import.history_text_sign_in",
 ];
 
 fn brand_key(key: &str, text: &str) -> String {
@@ -595,6 +597,7 @@ mod tests {
             "friends_window.official_name",
             "chat_window.official_read_only",
             "chat_window.official_empty_description",
+            "steam_import.history_text",
         ] {
             let text = &super::table("en").unwrap().strings[key];
             assert!(text.contains("Hydra") && !text.contains("Hydra+"), "{key}");

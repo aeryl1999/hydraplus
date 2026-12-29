@@ -118,9 +118,15 @@ impl LibraryGame {
         self.executable_path().is_some()
             || self.get("installedSizeInBytes").is_some()
             || (self.shop() == "launchbox" && self.discs_len() > 0)
+            || self.launches_through_steam()
     }
     pub fn is_playable(&self) -> bool {
-        self.executable_path().is_some() || (self.shop() == "launchbox" && self.discs_len() > 0)
+        self.executable_path().is_some()
+            || (self.shop() == "launchbox" && self.discs_len() > 0)
+            || self.launches_through_steam()
+    }
+    pub fn launches_through_steam(&self) -> bool {
+        crate::steam_import::launches_through_steam(&self.0)
     }
     fn discs_len(&self) -> usize {
         self.get("discs")
@@ -357,6 +363,9 @@ pub fn load_library(
         }
         if executable_gone {
             row.set("executablePath", Value::Null);
+        }
+        if crate::steam_import::row_loses_marker(&game, executable_gone, &mut steam_libraries) {
+            row.set(crate::steam_import::MARKER, Value::Null);
         }
         row.set_opt("installerSizeInBytes", installer_size);
         row.set_opt("installedSizeInBytes", installed_size.or(Some(Value::Null)));

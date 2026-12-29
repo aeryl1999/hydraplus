@@ -1,17 +1,22 @@
 # Development
 
 A Rust workspace; `crates/hydra-gpui` is the app. Hydra+ stays a light fork:
-paid features are cut at their entry points, and shared or Windows code that is
-merely unused is left alone so upstream changes still merge. Upstream is
+the sales screens are cut at their entry points, Hydra Cloud features show only
+to subscribers, and shared or Windows code that is merely unused is left alone
+so upstream changes still merge. Upstream is
 `https://github.com/hydralauncher/hydra`.
 
 ## Build
 
-A local test build, the AppImage and the Arch package in `dist/`:
+Copy `.env.example` to `.env` first. `cargo build -p hydra-gpui` makes the debug
+app, `target/debug/hydra`.
+
+A local test build, the AppImage and the Arch package in `dist/`. Build the two
+Windows helpers below once before it: without them it only warns, and the
+package lacks Proton achievements and Epic prerequisites.
 
 ```sh
-cp .env.example .env
-tools/package/build-local.sh --label 1.0.0-beta.2 --revision 2
+tools/package/build-local.sh --label v1.0.1.rc1-2 --revision 2
 ```
 
 For the steps one by one, build the image and open a shell in it:
@@ -39,16 +44,27 @@ larger file.
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets
 cargo test --locked --workspace
+cargo test --locked --manifest-path epic-prerequisite-runner/Cargo.toml
 ```
 
-## Beta builds and releases
+## Release candidates and releases
 
 GitHub builds the packages, only when asked:
 
-- **Beta:** `gh workflow run package.yml --ref hydraplus` becomes the prerelease
-  `hydraplus-<version>-beta.<run>`.
-- **Release:** push the tag `hydraplus-<HYDRAPLUS_VERSION>`, or the same with
-  `-2`, `-3`, ... for another release of that version.
+- **Release candidate:** running `package.yml` by hand makes the
+  prerelease `hydraplus-v<version>.rc<candidate>-<rebuild>`, starting at
+  `rc1-1`. The workflow picks the next number; after `rc1-10` comes `rc2-1`.
+- **Release:** push the tag `hydraplus-v<HYDRAPLUS_VERSION>`, such as
+  `hydraplus-v1.0.0`, or the same with `-2`, `-3`, ... for another release of
+  that version. The release is titled "Hydra+ v1.0.0", and its files start with
+  `hydraplus-v1.0.0-`.
+
+Both need a description, and the build stops without one:
+
+```sh
+gh workflow run package.yml --ref hydraplus -f description="$(cat <file>)"
+git tag -a hydraplus-v<version> --cleanup=whitespace -F <file>
+```
 
 `HYDRAPLUS_VERSION` names releases and packages; `VERSION` is the Hydra it is
 based on, which the app reports. A newer build installs over an older one.

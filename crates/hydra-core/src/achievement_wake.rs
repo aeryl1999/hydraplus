@@ -1,13 +1,34 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 pub const EVENT_NAME: &str = r"Local\HydraNeoAchievementWake";
 
 static RUNNING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static STARTED: Condvar = Condvar::new();
 
 pub fn set_running(keys: HashSet<String>) {
+    let any = !keys.is_empty();
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(keys);
+    if any {
+        STARTED.notify_all();
+    }
+}
+
+pub fn running() -> HashSet<String> {
+    RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+pub fn wait_until_running(timeout: Duration) {
+    let guard = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = STARTED.wait_timeout_while(guard, timeout, |keys| {
+        keys.as_ref().is_none_or(HashSet::is_empty)
+    });
 }
 
 pub fn is_running(key: &str) -> bool {

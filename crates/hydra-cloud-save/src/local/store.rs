@@ -14,11 +14,12 @@
 //! The files may arrive in any order. A snapshot counts once every file it
 //! lists is there; the files' hashes are checked when they are taken out.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Datelike, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -33,11 +34,19 @@ const TEMP_PREFIX: &str = ".syncthing.hydraplus-";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
-    /// Taken when the game closed. The only kind that is ever pruned.
+    /// Taken by itself. The only kind that is ever pruned.
     Automatic,
     Manual,
     /// What a restore was about to replace.
     BeforeRestore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cause {
+    Closed,
+    Interval,
+    Scan,
 }
 
 /// How far each PC's snapshots are taken into account: device id to the
@@ -52,6 +61,8 @@ pub struct Snapshot {
     pub id: String,
     pub created_at: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
     /// `BeforeRestore`: when the restored snapshot was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restoring: Option<String>,
@@ -507,23 +518,133 @@ impl Store {
 
 const UNUSED_DAYS: i64 = 14;
 
-/// The automatic snapshots over `limit` (0: no limit), oldest first; never
-/// one that nothing replaces.
-pub fn over_limit(entries: &[Entry], limit: u32) -> Vec<String> {
-    if limit == 0 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Period {
+    Hourly,
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+impl Period {
+    pub const ALL: [Period; 5] = [
+        Period::Hourly,
+        Period::Daily,
+        Period::Weekly,
+        Period::Monthly,
+        Period::Yearly,
+    ];
+
+    fn of<Tz: TimeZone>(self, time: &DateTime<Tz>) -> (i32, u32, u32) {
+        let day = (time.year(), time.ordinal());
+        match self {
+            Period::Hourly => (day.0, day.1, time.hour()),
+            Period::Daily => (day.0, day.1, 0),
+            Period::Weekly => (time.iso_week().year(), time.iso_week().week(), 0),
+            Period::Monthly => (day.0, time.month(), 0),
+            Period::Yearly => (day.0, 0, 0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keep {
+    pub recent: u32,
+    pub periods: [u32; 5],
+}
+
+impl Keep {
+    pub const ALL: Keep = Keep {
+        recent: 0,
+        periods: [0; 5],
+    };
+    pub const LESS: Keep = Keep {
+        recent: 5,
+        periods: [0, 3, 2, 3, 0],
+    };
+    pub const STANDARD: Keep = Keep {
+        recent: 10,
+        periods: [10, 7, 4, 12, 3],
+    };
+    pub const MORE: Keep = Keep {
+        recent: 20,
+        periods: [24, 30, 12, 24, 10],
+    };
+
+    pub fn most(&self) -> Option<u32> {
+        (self.recent != 0).then(|| {
+            self.periods
+                .iter()
+                .fold(self.recent, |n, p| n.saturating_add(*p))
+        })
+    }
+}
+
+pub fn kept<Tz: TimeZone>(
+    entries: &[Entry],
+    device: &str,
+    keep: &Keep,
+    zone: &Tz,
+) -> HashMap<String, Option<Period>> {
+    let own = timed(entries, device, zone);
+    let mut kept: HashMap<String, Option<Period>> = own
+        .iter()
+        .take(keep.recent as usize)
+        .map(|(id, _)| (id.to_string(), None))
+        .collect();
+    for (period, most) in Period::ALL.into_iter().zip(keep.periods) {
+        let mut have = HashSet::new();
+        for (id, time) in &own {
+            if have.len() >= most as usize {
+                break;
+            }
+            if have.insert(period.of(time)) {
+                kept.entry(id.to_string())
+                    .and_modify(|why| *why = why.map(|_| period))
+                    .or_insert(Some(period));
+            }
+        }
+    }
+    kept
+}
+
+fn timed<'a, Tz: TimeZone>(
+    entries: &'a [Entry],
+    device: &str,
+    zone: &Tz,
+) -> Vec<(&'a str, DateTime<Tz>)> {
+    let mut own: Vec<_> = entries
+        .iter()
+        .filter(|e| e.prunable() && e.snapshot.device == device)
+        .filter_map(|e| {
+            let time = DateTime::parse_from_rfc3339(&e.snapshot.created_at).ok()?;
+            Some((e.snapshot.id.as_str(), time.with_timezone(zone)))
+        })
+        .collect();
+    own.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(a.0)));
+    own
+}
+
+pub fn over_limit<Tz: TimeZone>(
+    entries: &[Entry],
+    device: &str,
+    keep: &Keep,
+    zone: &Tz,
+) -> Vec<String> {
+    if keep.recent == 0 {
         return Vec::new();
     }
+    let kept = kept(entries, device, keep, zone);
     let heads: HashSet<&str> = heads(entries)
         .into_iter()
         .map(|e| e.snapshot.id.as_str())
         .collect();
-    let count = entries.iter().filter(|e| e.prunable()).count();
-    entries
-        .iter()
-        .rev()
-        .filter(|e| e.prunable() && !heads.contains(e.snapshot.id.as_str()))
-        .take(count.saturating_sub(limit as usize))
-        .map(|e| e.snapshot.id.clone())
+    timed(entries, device, zone)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !kept.contains_key(*id) && !heads.contains(id))
+        .map(str::to_string)
         .collect()
 }
 
@@ -568,8 +689,9 @@ mod tests {
         let snapshot = Snapshot {
             format: FORMAT,
             id: id.into(),
-            created_at: String::new(),
+            created_at: format!("2026-12-29T10:{:0>2}:00.000Z", id),
             kind,
+            cause: None,
             restoring: None,
             device: device.into(),
             device_name: device.into(),
@@ -589,6 +711,14 @@ mod tests {
 
     fn ids(entries: &[Entry]) -> Vec<&str> {
         entries.iter().map(|e| e.snapshot.id.as_str()).collect()
+    }
+
+    fn over(entries: &[Entry], recent: u32) -> Vec<String> {
+        let keep = Keep {
+            recent,
+            periods: [0; 5],
+        };
+        over_limit(entries, "a", &keep, &chrono::Utc)
     }
 
     fn files_in(store: &Store) -> usize {
@@ -664,9 +794,9 @@ mod tests {
         store.put_note(&game(), "1", &keep).unwrap();
         let entries = store.list(&game()).unwrap().entries;
         // 3, 4 and 5 count; 1 is kept and 2 is manual
-        assert_eq!(over_limit(&entries, 2), ["3"]);
-        assert_eq!(over_limit(&entries, 1), ["3", "4"]);
-        assert!(over_limit(&entries, 0).is_empty());
+        assert_eq!(over(&entries, 2), ["3"]);
+        assert_eq!(over(&entries, 1), ["4", "3"]);
+        assert!(over(&entries, 0).is_empty());
         let mut unused = BTreeMap::new();
         store
             .remove(&game(), &["3".into()], "a", &mut unused, 0)
@@ -708,7 +838,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["5", "2"]
         );
-        assert_eq!(over_limit(&entries, 1), ["1", "3", "4"]);
+        assert_eq!(over(&entries, 1), ["4", "3", "1"]);
         fs::remove_dir_all(root).unwrap();
     }
 

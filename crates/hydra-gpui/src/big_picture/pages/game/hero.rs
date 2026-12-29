@@ -238,18 +238,8 @@ fn is_downloading(game: Option<&LibraryGame>) -> bool {
 /// The hero's actions.
 fn actions(props: &HeroProps, dominant: Option<Rgba>, window: &mut Window) -> AnyElement {
     let game = props.operational;
-    let is_playable_classics = game.is_some_and(|g| {
-        g.shop() == "launchbox"
-            && g.0
-                .get("discs")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|d| !d.is_empty())
-    });
-    let has_primary = props.is_game_running
-        || game.and_then(|g| g.str("executablePath")).is_some()
-        || is_playable_classics
-        || game.is_some()
-        || props.can_add_to_library;
+    let is_playable = game.is_some_and(hydra_bp_data::library_page::is_playable);
+    let has_primary = props.is_game_running || game.is_some() || props.can_add_to_library;
     let catalog_actions = game.is_none() && props.can_add_to_library;
     let show_favorite = game.is_some();
     let show_cloud = props.cloud.is_some();
@@ -332,7 +322,7 @@ fn actions(props: &HeroProps, dominant: Option<Rgba>, window: &mut Window) -> An
             None,
             options_button(show_favorite),
         )
-    } else if game.and_then(|g| g.str("executablePath")).is_some() || is_playable_classics {
+    } else if is_playable {
         let mut launch = Button::new(ids::HERO_PRIMARY_ACTION_ID, exact("Launch Game"))
             .icon("play-fill", 24.)
             .on_click(play_handler)

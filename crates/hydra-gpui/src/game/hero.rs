@@ -407,6 +407,47 @@ impl GamePage {
                     crate::components::tooltip::Place::Top,
                 )
             });
+            let (achievement_shop, achievement_id) = self.achievement_identity();
+            let achievements = (achievement_shop == "steam").then(|| {
+                use crate::services::steam_import::SyncAccess;
+                let syncing = crate::services::steam_import::is_syncing_history();
+                let access = crate::services::steam_import::sync_access();
+                let ready = access == SyncAccess::Ready;
+                let button = glass(
+                    "hero-achievements",
+                    Some(crate::custom_theme::slot::EDIT_CUSTOM_GAME_BUTTON),
+                )
+                .w(px(40.))
+                .when(!ready, |d| d.cursor_not_allowed())
+                .on_click(move |_, _, cx| {
+                    if ready {
+                        crate::services::steam_import::sync_history(
+                            Some(achievement_id.clone()),
+                            cx,
+                        )
+                    }
+                })
+                .child(
+                    svg()
+                        .path(icon("trophy"))
+                        .size(px(16.))
+                        .text_color(hex(theme::MUTED))
+                        .when(syncing || !ready, |s| s.opacity(0.4))
+                        .transitions(|t| t.text_color(millis(200).with_easing(ease)))
+                        .group_hover("hero-achievements", |s| s.text_color(hex(theme::BODY))),
+                );
+                crate::components::tooltip::attach(
+                    button,
+                    "hero-achievements",
+                    crate::app::tr(match access {
+                        SyncAccess::SignedOut => "steam_import.history_sign_in",
+                        SyncAccess::NotConnected => "steam_import.history_no_account",
+                        SyncAccess::Ready if syncing => "steam_import.history_syncing",
+                        SyncAccess::Ready => "steam_import.history_sync_game",
+                    }),
+                    crate::components::tooltip::Place::Top,
+                )
+            });
             // the cloud save widget: a neutral trigger (the hero's
             // .game-details__cloud-sync-button look wins over the v2 tones),
             // the sync's progress bar at the bottom
@@ -476,6 +517,7 @@ impl GamePage {
                     crate::components::tooltip::Place::Top,
                 ))
                 .children(saves)
+                .children(achievements)
                 .children(emulation)
                 .children(cloud);
             // Element opacity is an offscreen pass in GPUI CE: only while it slides in.

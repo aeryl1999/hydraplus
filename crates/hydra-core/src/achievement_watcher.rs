@@ -1,11 +1,11 @@
-//! The achievement watcher: the pre-search at startup, the 2s watch loop and
+//! The achievement watcher: the pre-search at startup, the running games' watch and
 //! the first syncs from the pages; each merge's dedupe, notification and
 //! upload; and the sync worker (PUT /profile/games/achievements with the
 //! fingerprint dedupe, retries kept in LevelDB, the API's answer merged back
 //! into memory).
 //!
-//! Two threads: the watcher (pre-search, then a tick every 2s) and the sync
-//! worker. Merges are serialized by one lock.
+//! Two threads: the watcher (pre-search, then the running games' files) and the
+//! sync worker. Merges are serialized by one lock.
 //!
 //! Dev switches, for tests that must never reach the real account:
 //! - `HYDRA_DEV_ACHIEVEMENT_ROOT=<dir>`: read the shared folders from a fake
@@ -43,8 +43,10 @@ use crate::achievements::{self, Achievement};
 use crate::api::{ApiError, AuthContext, HydraApi, Options};
 use crate::wine;
 
-/// How often the watcher looks at the files.
+/// How often the watcher looks at a running game's files.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+const IDLE_INTERVAL: Duration = Duration::from_secs(60);
+const CLOSED_GAME_GRACE: Duration = Duration::from_secs(60);
 /// The pre-search waits this long before the combined notification.
 const PRE_SEARCH_NOTIFICATION_DELAY: Duration = Duration::from_secs(4);
 const FAILED_READ_RETRY: Duration = Duration::from_secs(5);
@@ -146,6 +148,9 @@ pub trait Events: Send + Sync + 'static {
     /// Whether a page shows this game (skips the refresh requests otherwise).
     fn wants_updates(&self, _shop: &str, _object_id: &str) -> bool {
         true
+    }
+    fn steam_account(&self) -> Option<String> {
+        None
     }
     /// Captures a souvenir, on the merging thread before the notification: a
     /// screenshot of the game queued for the grouped souvenir worker; true
@@ -468,6 +473,21 @@ fn resolve_names(achievements: Vec<StoredUnlock>, definitions: &[Value]) -> Vec<
         .collect()
 }
 
+fn refresh_active(
+    active: &mut HashMap<String, Instant>,
+    running: &HashSet<String>,
+    now: Instant,
+) -> HashSet<String> {
+    active.retain(|key, seen| {
+        running.contains(key) || now.saturating_duration_since(*seen) < CLOSED_GAME_GRACE
+    });
+    running
+        .iter()
+        .filter(|key| active.insert((*key).clone(), now).is_none())
+        .cloned()
+        .collect()
+}
+
 fn parse_all(files: &[AchievementFile]) -> Vec<StoredUnlock> {
     files
         .iter()
@@ -638,6 +658,7 @@ impl FileState {
 
 #[derive(Default)]
 struct State {
+    active: HashMap<String, Instant>,
     files: FileState,
     locations: LocationsCache,
     processing: HashSet<String>,
@@ -651,6 +672,13 @@ struct SyncState {
     acknowledged: HashMap<String, String>,
     dispatched_at: HashMap<String, i64>,
     woken: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SteamHistory {
+    pub games: usize,
+    pub achievements: usize,
+    pub failed: usize,
 }
 
 pub struct Watcher {
@@ -701,7 +729,7 @@ impl Watcher {
     /// Starts the watch loop and the sync worker. `pre_search` runs first
     /// when signed in.
     pub fn start(self: &Arc<Self>, pre_search: bool) {
-        achievement_files::steam_live_since();
+        achievement_files::keep_steam_live_since(&self.db);
         let watcher = self.clone();
         std::thread::Builder::new()
             .name("achievement-watcher".into())
@@ -712,6 +740,11 @@ impl Watcher {
                 let mut waiter = crate::achievement_wake::Waiter::new();
                 loop {
                     let live = watcher.watch_pass();
+                    if !watcher.has_active_games() {
+                        waiter.watch_folders(&[]);
+                        crate::achievement_wake::wait_until_running(IDLE_INTERVAL);
+                        continue;
+                    }
                     waiter.watch_folders(&crate::achievement_wake::folders_of(
                         live.iter()
                             .flat_map(|(_, files)| files.iter().map(|file| file.path.clone()))
@@ -876,6 +909,16 @@ impl Watcher {
         Some(PathBuf::from(executable))
     }
 
+    fn checked_steam(&self, game: &Game) -> SteamInstall {
+        let account = (game.shop == "steam" && self.config.steam.path.is_some())
+            .then(|| self.events.steam_account())
+            .flatten();
+        SteamInstall {
+            path: self.config.steam.path.clone(),
+            user_ids: account.into_iter().collect(),
+        }
+    }
+
     /// One game's achievement files.
     fn files_of(
         &self,
@@ -893,7 +936,8 @@ impl Watcher {
             .and_then(|p| p.get("enableSteamAchievements"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let steam = steam_enabled.then_some(&self.config.steam);
+        let install = self.checked_steam(game);
+        let steam = steam_enabled.then_some(&install);
         let executable = Self::executable_of(game, prefix.as_deref());
         let query = GameFilesQuery {
             shop: &game.shop,
@@ -901,7 +945,7 @@ impl Watcher {
             executable: executable.as_deref(),
             folders: &folders,
             steam,
-            steam_install: Some(&self.config.steam),
+            steam_install: Some(&install),
             static_files,
             nested_files,
             all_profiles: false,
@@ -923,7 +967,7 @@ impl Watcher {
         }
     }
 
-    /// One look at every game's files, every 2s once the pre-search is done.
+    /// One look at the running games' files, once the pre-search is done.
     pub fn watch(&self) {
         self.watch_pass();
     }
@@ -936,12 +980,31 @@ impl Watcher {
         }
     }
 
+    fn active_games(&self, running: &HashSet<String>) -> (HashSet<String>, HashSet<String>) {
+        let Ok(mut state) = self.state.lock() else {
+            return Default::default();
+        };
+        let started = refresh_active(&mut state.active, running, Instant::now());
+        (state.active.keys().cloned().collect(), started)
+    }
+
+    fn has_active_games(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| !state.active.is_empty())
+    }
+
     fn watch_pass(&self) -> Vec<(Game, Vec<AchievementFile>)> {
         self.trigger_sync();
+        let (active, started) = self.active_games(&crate::achievement_wake::running());
         if !self.has_finished_pre_search() {
             return Vec::new();
         }
-        let games = self.games();
+        let games: Vec<Game> = active
+            .iter()
+            .filter_map(|key| key.split_once(':'))
+            .filter_map(|(shop, object_id)| self.game(shop, object_id))
+            .collect();
         if games.is_empty() {
             return Vec::new();
         }
@@ -953,6 +1016,9 @@ impl Watcher {
                 continue;
             }
             let running = crate::achievement_wake::is_running(&game.key());
+            if started.contains(&game.key()) {
+                crate::achievement_games::release_on_launch(&files, false);
+            }
             let released = crate::achievement_games::release_on_launch(&files, running);
             if !released.is_empty()
                 && let Ok(mut state) = self.state.lock()
@@ -1363,8 +1429,8 @@ impl Watcher {
         shop: &str,
         object_id: &str,
     ) -> Result<achievements::UnlockedAchievements, ApiError> {
-        if let Err(error) = self.first_sync_if_needed(shop, object_id) {
-            log::error!(target: "achievements", "first sync {shop} {object_id}: {error}");
+        if let Err(error) = self.sync_game_files(shop, object_id) {
+            log::error!(target: "achievements", "page sync {shop} {object_id}: {error}");
         }
         achievements::unlocked_achievements_with_revision(
             &self.api,
@@ -1374,6 +1440,60 @@ impl Watcher {
             object_id,
             false,
         )
+    }
+
+    pub fn sync_steam_history(&self, account_id: &str, only: Option<&str>) -> SteamHistory {
+        let mut result = SteamHistory::default();
+        let steam = SteamInstall {
+            path: self.config.steam.path.clone(),
+            user_ids: vec![account_id.to_string()],
+        };
+        let games = match only {
+            Some(object_id) => self.game("steam", object_id).into_iter().collect(),
+            None => self.games(),
+        };
+        for game in games.iter().filter(|game| game.shop == "steam") {
+            let mut files = steam.stats_files(&game.object_id);
+            files.extend(steam.library_cache_files(&game.object_id));
+            let unlocks = dedupe_detected(
+                files
+                    .iter()
+                    .flat_map(|f| achievement_files::parse_steam_history(&f.path, f.source))
+                    .map(|u| StoredUnlock::new(u.name, u.unlock_time))
+                    .collect(),
+            );
+            if unlocks.is_empty() {
+                continue;
+            }
+            let generation = self.memory.reset_generation(&game.shop, &game.object_id);
+            match self.merge(game, unlocks, false, generation) {
+                Ok(new) => {
+                    let merged = self.memory.unlocked(&game.shop, &game.object_id).len() as i64;
+                    self.persist_reported_count(game, merged.max(game.reported_count));
+                    if new > 0 {
+                        result.games += 1;
+                        result.achievements += new;
+                        self.send_update(&game.shop, &game.object_id);
+                    }
+                }
+                Err(error) => {
+                    result.failed += 1;
+                    log::error!(
+                        target: "achievements",
+                        "Steam history {}: {error}",
+                        game.object_id
+                    );
+                }
+            }
+        }
+        log::info!(
+            target: "achievements",
+            "Steam history: {} new in {} games, {} failed",
+            result.achievements,
+            result.games,
+            result.failed
+        );
+        result
     }
 
     /// Merges silently, then counts what is new against the remote and the
@@ -1862,4 +1982,202 @@ fn revision() -> String {
         ((b >> 48) as u16 & 0x3fff) | 0x8000,
         b & 0xffff_ffff_ffff
     )
+}
+
+#[cfg(test)]
+mod active_games_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    struct NoEvents;
+
+    impl Events for NoEvents {
+        fn unlocked(&self, _: UnlockNotice) {}
+        fn combined(&self, _: usize, _: usize) {}
+        fn updated(&self, _: &str, _: &str, _: Vec<Achievement>) {}
+    }
+
+    struct Account(Option<String>);
+
+    impl Events for Account {
+        fn unlocked(&self, _: UnlockNotice) {}
+        fn combined(&self, _: usize, _: usize) {}
+        fn updated(&self, _: &str, _: &str, _: Vec<Achievement>) {}
+        fn steam_account(&self) -> Option<String> {
+            self.0.clone()
+        }
+    }
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn running_games() -> impl Strategy<Value = HashSet<String>> {
+        prop::collection::hash_set((1u8..6).prop_map(|id| format!("steam:{id}")), 0..4)
+    }
+
+    proptest! {
+        #[test]
+        fn only_running_and_just_closed_games_are_watched(
+            steps in prop::collection::vec((running_games(), 0u64..150), 1..30),
+        ) {
+            let mut active = HashMap::new();
+            let mut last_seen: HashMap<String, Instant> = HashMap::new();
+            let mut now = Instant::now();
+            for (running, seconds) in steps {
+                now += Duration::from_secs(seconds);
+                let watched: HashSet<String> = last_seen
+                    .iter()
+                    .filter(|(key, seen)| running.contains(*key) || now - **seen < CLOSED_GAME_GRACE)
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                let watched: HashSet<String> = watched
+                    .into_iter()
+                    .filter(|key| active.contains_key(key))
+                    .collect();
+                let started = refresh_active(&mut active, &running, now);
+                last_seen.extend(running.iter().map(|key| (key.clone(), now)));
+                let expected: HashSet<String> = watched.union(&running).cloned().collect();
+                prop_assert_eq!(active.keys().cloned().collect::<HashSet<_>>(), expected);
+                prop_assert_eq!(started, running.difference(&watched).cloned().collect::<HashSet<_>>());
+            }
+        }
+
+        #[test]
+        fn a_history_sync_adds_only_the_chosen_games_unlocks(
+            counts in prop::collection::vec(0usize..6, 1..5),
+            pick in prop::option::of(any::<prop::sample::Index>()),
+        ) {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let run = NEXT.fetch_add(1, Ordering::SeqCst);
+            let folder = Folder(
+                std::env::temp_dir().join(format!("hydra-one-game-{}-{run}", std::process::id())),
+            );
+            let cache = folder.0.join("userdata/7/config/librarycache");
+            std::fs::create_dir_all(&cache).unwrap();
+            let db = crate::steam_import::temp_db("one-game");
+            let id = |i: usize| format!("99{run}0{i}");
+            for (i, count) in counts.iter().enumerate() {
+                let list: Vec<Value> = (0..*count)
+                    .map(|n| json!({ "strID": format!("A{n}"), "bAchieved": true, "rtUnlocked": 1_000 + n }))
+                    .collect();
+                let file = json!([["achievements", { "data": { "vecHighlight": list } }]]);
+                std::fs::write(cache.join(format!("{}.json", id(i))), file.to_string()).unwrap();
+                let game = json!({ "shop": "steam", "objectId": id(i), "title": "Game" });
+                db.put_in(keys::GAMES, &keys::game("steam", &id(i)), &game).unwrap();
+                achievement_store::memory().set("steam", &id(i), Default::default());
+            }
+            let watcher = Watcher::new(
+                Arc::new(HydraApi::new(db.clone(), reqwest::blocking::Client::new())),
+                db,
+                Config {
+                    layout: Layout::Wine { roots: None, user: String::new() },
+                    steam: SteamInstall { path: Some(folder.0.clone()), user_ids: Vec::new() },
+                    sync_disabled: true,
+                },
+                Arc::new(NoEvents),
+            );
+            let chosen = pick.map(|pick| pick.index(counts.len()));
+            let only = chosen.map(id);
+            let expected: Vec<usize> = counts
+                .iter()
+                .enumerate()
+                .map(|(i, count)| if chosen.is_none_or(|c| c == i) { *count } else { 0 })
+                .collect();
+            let done = watcher.sync_steam_history("7", only.as_deref());
+            let stored: Vec<usize> = (0..counts.len())
+                .map(|i| achievement_store::memory().unlocked("steam", &id(i)).len())
+                .collect();
+            prop_assert_eq!(done.failed, 0);
+            prop_assert_eq!(done.achievements, expected.iter().sum::<usize>());
+            prop_assert_eq!(stored, expected);
+            prop_assert_eq!(watcher.sync_steam_history("7", only.as_deref()).achievements, 0);
+        }
+
+        #[test]
+        fn checks_read_only_the_chosen_steam_account(
+            accounts in prop::collection::btree_set(1u32..1_000_000, 1..6),
+            pick in prop::option::of(any::<prop::sample::Index>()),
+        ) {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let folder = Folder(std::env::temp_dir().join(format!(
+                "hydra-one-account-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            )));
+            let stats = folder.0.join("appcache/stats");
+            std::fs::create_dir_all(&stats).unwrap();
+            for account in &accounts {
+                let user = folder.0.join(format!("userdata/{account}"));
+                std::fs::create_dir_all(user.join("config/librarycache")).unwrap();
+                std::fs::create_dir_all(user.join("250900/remote")).unwrap();
+                std::fs::write(user.join("config/librarycache/250900.json"), "[]").unwrap();
+                std::fs::write(user.join("250900/remote/rep_persistentgamedata1.dat"), "x").unwrap();
+                std::fs::write(stats.join(format!("UserGameStats_{account}_250900.bin")), "x").unwrap();
+            }
+            let steam = SteamInstall::at(Some(folder.0.clone()));
+            prop_assert_eq!(steam.user_ids.len(), accounts.len());
+            let db = crate::steam_import::temp_db("one-account");
+            let list: Vec<String> = accounts.iter().map(u32::to_string).collect();
+            let chosen = pick.map(|pick| pick.get(&list).clone());
+            let watcher = Watcher::new(
+                Arc::new(HydraApi::new(db.clone(), reqwest::blocking::Client::new())),
+                db,
+                Config {
+                    layout: Layout::Windows(Folders::wine(&folder.0.join("prefix"), "user")),
+                    steam,
+                    sync_disabled: true,
+                },
+                Arc::new(Account(chosen.clone())),
+            );
+            let game = Game::from_json(&json!({ "shop": "steam", "objectId": "250900" })).unwrap();
+            let read: HashSet<PathBuf> =
+                watcher.files_of(&game, None, None).into_iter().map(|f| f.path).collect();
+            let expected: HashSet<PathBuf> = chosen
+                .iter()
+                .flat_map(|account| {
+                    let user = folder.0.join("userdata").join(account);
+                    [
+                        user.join("config/librarycache/250900.json"),
+                        user.join("250900/remote/rep_persistentgamedata1.dat"),
+                        stats.join(format!("UserGameStats_{account}_250900.bin")),
+                    ]
+                })
+                .collect();
+            prop_assert_eq!(read, expected);
+        }
+
+        #[test]
+        fn the_loop_never_spins_while_a_game_runs(
+            sets in prop::collection::vec(running_games(), 1..6),
+            pre_searched in any::<bool>(),
+        ) {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let db = crate::steam_import::temp_db("watch-loop");
+            let watcher = Watcher::new(
+                Arc::new(HydraApi::new(db.clone(), reqwest::blocking::Client::new())),
+                db,
+                Config {
+                    layout: Layout::Wine { roots: None, user: String::new() },
+                    steam: SteamInstall::default(),
+                    sync_disabled: true,
+                },
+                Arc::new(NoEvents),
+            );
+            watcher.pre_searched.store(pre_searched, Ordering::SeqCst);
+            for running in sets {
+                let any = !running.is_empty();
+                crate::achievement_wake::set_running(running);
+                watcher.watch_pass();
+                prop_assert!(!any || watcher.has_active_games());
+            }
+            crate::achievement_wake::set_running(HashSet::new());
+        }
+    }
 }

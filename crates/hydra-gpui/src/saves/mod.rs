@@ -6,6 +6,7 @@
 //! `questions` what is asked over the window: where the folder goes, and
 //! which save to continue.
 
+mod keep;
 mod page;
 mod panel;
 mod questions;
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, SharedString};
 use hydra_cloud_save::Ctx;
 use hydra_cloud_save::launch::PreparedPrefix;
-use hydra_cloud_save::local::store::Kind;
+use hydra_cloud_save::local::store::Cause;
 use hydra_cloud_save::local::{self, Launch, Side, Taken};
 use hydra_cloud_save::model::GameId;
 use serde_json::Value;
@@ -74,7 +75,7 @@ fn timer() {
             .iter()
             .filter_map(|key| game(key))
         {
-            match local::take(&ctx, &id, Kind::Automatic) {
+            match local::take_automatic(&ctx, &id, Cause::Interval) {
                 Ok(Taken::New(_)) => ui_thread::invoke(panel::changed),
                 Ok(_) => {}
                 Err(error) => log::warn!("[Saves] timed snapshot: {error}"),
@@ -163,7 +164,7 @@ pub fn game_closed(id: GameId) {
             return;
         }
         std::thread::sleep(AFTER_CLOSE);
-        let result = local::take(&ctx, &id, Kind::Automatic);
+        let result = local::take_automatic(&ctx, &id, Cause::Closed);
         let title = title(&ctx, &id);
         ui_thread::invoke(move |cx| {
             match &result {
@@ -210,7 +211,7 @@ pub fn take_now(id: GameId) {
             ui_thread::invoke(questions::ask_folder);
             return;
         }
-        let result = local::take(&ctx, &id, Kind::Manual);
+        let result = local::take(&ctx, &id);
         let title = title(&ctx, &id);
         let running = ctx.game_running(&id);
         ui_thread::invoke(move |cx| {
@@ -280,7 +281,7 @@ pub fn scan_all(ids: Vec<GameId>, done: impl FnOnce(&mut App) + Send + 'static) 
         if let Some(ctx) = hydra_cloud_save::ctx::try_ctx() {
             let settings = local::settings(&ctx);
             for id in ids.iter().filter(|id| !settings.game(id).off) {
-                match local::take(&ctx, id, Kind::Automatic) {
+                match local::take_automatic(&ctx, id, Cause::Scan) {
                     Ok(Taken::New(_)) => new += 1,
                     Ok(_) => {}
                     // a game without save rules or a prefix yet; the rest go on

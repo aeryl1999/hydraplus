@@ -1789,13 +1789,7 @@ impl Sidebar {
             return;
         };
         let classics = game.shop() == "launchbox";
-        let can_play = game.executable_path().is_some_and(|p| !p.is_empty())
-            || (classics
-                && game
-                    .get("discs")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|d| !d.is_empty()));
-        if can_play {
+        if game.is_playable() {
             crate::services::games::play(game.shop(), game.object_id(), cx);
             return;
         }

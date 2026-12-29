@@ -951,8 +951,8 @@ fn print_window(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<image::Rgb
     }
 }
 
-/// `shot <file.png>` on Linux (X11 only, for runs under a private Xvfb, see
-/// docs/development.md, "Validating work"): ImageMagick's `import` reads the window's
+/// `shot <file.png>` on Linux (X11 only, for runs under a private Xvfb): ImageMagick's
+/// `import` reads the window's
 /// pixels from the X server. It runs to the end on the UI thread, so no new frame is presented
 /// meanwhile: the shot is the frame of that moment, as on Windows.
 #[cfg(target_os = "linux")]

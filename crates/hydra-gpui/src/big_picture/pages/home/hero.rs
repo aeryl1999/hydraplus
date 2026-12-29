@@ -144,10 +144,9 @@ fn content(
     let up = props.up.clone();
     let down = props.down.clone().unwrap_or(FocusOverrideTarget::Block);
     let in_library = props.library_game.is_some();
-    let has_executable = props
+    let playable = props
         .library_game
-        .and_then(|g| g.str("executablePath"))
-        .is_some_and(|p| !p.is_empty());
+        .is_some_and(hydra_bp_data::library_page::is_playable);
     let second_id = if in_library {
         DOWNLOAD_ID
     } else {
@@ -180,7 +179,7 @@ fn content(
         view.steal_focus_on_appear = true;
         view.suppress_auto_scroll = true;
         let mut second = if in_library {
-            let (label, icon) = if has_executable {
+            let (label, icon) = if playable {
                 ("Launch Game", "play-fill")
             } else {
                 ("Download Game", "download-simple")

@@ -846,6 +846,7 @@ impl Shell {
         } else {
             // the account's library, unless merged within 60s
             crate::services::library_sync::refresh_library_assets(cx);
+            crate::services::steam_import::library_opened();
         }
         // `/library?openScanModal=true` (the scan's notification)
         if route == RouteName::Library && location.param("openScanModal") == Some("true") {

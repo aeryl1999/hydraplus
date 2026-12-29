@@ -273,6 +273,7 @@ impl SavesPage {
         let open = self.open.as_ref()?;
         let list = panel::page_panel(&open.id, cx)?;
         let summary = list.read(cx).summary(&open.id);
+        let selection = list.update(cx, |l, cx| l.selection_bar(cx));
         // the game page's pictures: the whole art and a blurred copy of it
         let blur_key = open.art.hero.as_ref().map(|url| format!("blur:{url}"));
         if let (Some(url), Some(blur_key)) = (&open.art.hero, &blur_key) {
@@ -401,18 +402,39 @@ impl SavesPage {
                     .child(stats)
                     .child(div().flex().gap(px(8.)).child(settings).children(take)),
             );
+        let page = div()
+            .id(SharedString::from(format!(
+                "saves-game-{}",
+                open.id.level_key()
+            )))
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(hero)
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(24.))
+                    .pt(px(16.))
+                    .pb(px(if selection.is_some() { 96. } else { 16. }))
+                    .child(list),
+            );
         Some(
             div()
-                .id(SharedString::from(format!(
-                    "saves-game-{}",
-                    open.id.level_key()
-                )))
+                .relative()
                 .size_full()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .child(hero)
-                .child(div().flex_none().px(px(24.)).py(px(16.)).child(list))
+                .child(page)
+                .children(selection.map(|bar| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(24.))
+                        .flex()
+                        .justify_center()
+                        .child(bar)
+                }))
                 .into_any_element(),
         )
     }

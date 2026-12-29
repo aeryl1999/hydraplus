@@ -1,11 +1,16 @@
 name: Package
 
 # The AppImage, the deb, the Arch package and the Flatpak. Run by hand it
-# publishes a beta (a prerelease); a pushed hydraplus-<VERSION>[-<n>] tag publishes a release.
+# publishes a release candidate (a prerelease); a pushed hydraplus-v<VERSION>[-<n>] tag publishes a release.
 on:
   workflow_dispatch:
+    inputs:
+      description:
+        description: The release's description, in Markdown
+        required: true
+        type: string
   push:
-    tags: ["hydraplus-*"]
+    tags: ["hydraplus-*", "!hydraplus-*.rc*"]
 
 concurrency:
   group: package-${{ github.ref }}
@@ -25,24 +30,44 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Name the build
+        env:
+          DESCRIPTION: ${{ inputs.description }}
         run: |
           version=$(tr -d '[:space:]' < HYDRAPLUS_VERSION)
-          base=$(tr -d '[:space:]' < VERSION)
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            if ! [[ "$GITHUB_REF_NAME" =~ ^hydraplus-"$version"(-[0-9]+)?$ ]]; then
-              echo "::error::a release tag is hydraplus-$version or hydraplus-$version-<n>, not $GITHUB_REF_NAME"
+            if ! [[ "$GITHUB_REF_NAME" =~ ^hydraplus-v"$version"(-[0-9]+)?$ ]]; then
+              echo "::error::a release tag is hydraplus-v$version or hydraplus-v$version-<n>, not $GITHUB_REF_NAME"
               exit 1
             fi
             label=${GITHUB_REF_NAME#hydraplus-}
-            title="Hydra+ $label (based on Hydra $base)"
           else
-            label="$version-beta.$GITHUB_RUN_NUMBER"
-            title="Hydra+ $version beta $GITHUB_RUN_NUMBER (based on Hydra $base)"
-            # betas are quicker to build, and slightly larger
+            last=$(git ls-remote --tags --refs origin "hydraplus-v$version.rc*" |
+              sed -nE 's/.*\.rc([0-9]+)-([0-9]+)$/\1 \2/p' | sort -k1,1n -k2,2n | tail -n 1)
+            read -r rc build <<< "${last:-1 0}"
+            build=$((build + 1))
+            if [ "$build" -gt 10 ]; then
+              rc=$((rc + 1))
+              build=1
+            fi
+            label="v$version.rc$rc-$build"
             echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
           fi
+          notes="$RUNNER_TEMP/description.md"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            git fetch --force --depth=1 origin "$GITHUB_REF:$GITHUB_REF"
+            if [ "$(git cat-file -t "$GITHUB_REF")" = tag ]; then
+              git for-each-ref --format='%(contents)' "$GITHUB_REF" > "$notes"
+            fi
+          else
+            printf '%s\n' "$DESCRIPTION" > "$notes"
+          fi
+          if ! grep -qs '[^[:space:]]' "$notes"; then
+            echo "::error::the release needs a description: the tag's message, or the run's description"
+            exit 1
+          fi
+          echo "NOTES=$notes" >> "$GITHUB_ENV"
           echo "LABEL=$label" >> "$GITHUB_ENV"
-          echo "TITLE=$title" >> "$GITHUB_ENV"
+          echo "TITLE=Hydra+ $label" >> "$GITHUB_ENV"
       - uses: ./.github/actions/container
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -68,12 +93,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd dist
+          for file in hydraplus-[0-9]*.pkg.tar.zst; do
+            mv -- "$file" "hydraplus-v${file#hydraplus-}"
+          done
           files=(hydraplus-"$LABEL"-x86_64.AppImage hydraplus-"$LABEL"-x86_64.flatpak
-            hydraplus-"$LABEL"-amd64.deb hydraplus-*.pkg.tar.zst)
+            hydraplus-"$LABEL"-amd64.deb hydraplus-v*.pkg.tar.zst)
           sha256sum "${files[@]}" | tee SHA256SUMS
           options=(--verify-tag)
           if [ "$GITHUB_REF_TYPE" != tag ]; then
             options=(--prerelease --target "$GITHUB_SHA")
           fi
-          gh release create "hydraplus-$LABEL" --title "$TITLE" --generate-notes "${options[@]}" \
+          gh release create "hydraplus-$LABEL" --title "$TITLE" --notes-file "$NOTES" "${options[@]}" \
             "${files[@]}" SHA256SUMS

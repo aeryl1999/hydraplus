@@ -1317,7 +1317,10 @@ impl LeaderboardsPage {
                     .get("discs")
                     .and_then(Value::as_array)
                     .is_some_and(|discs| !discs.is_empty());
-                !deleted && (executable || (shop == "launchbox" && discs))
+                let through_steam = game
+                    .as_object()
+                    .is_some_and(hydra_core::steam_import::launches_through_steam);
+                !deleted && (executable || through_steam || (shop == "launchbox" && discs))
             })
         });
         let running = crate::services::games::is_running(&lb::game_key(shop, object_id), cx);

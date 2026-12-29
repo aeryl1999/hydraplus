@@ -102,15 +102,8 @@ fn with_open<R>(f: impl FnOnce(&mut Open) -> R) -> Option<R> {
     OPEN.with(|o| o.borrow_mut().as_mut().map(f))
 }
 
-/// An executable path, or a classics game with discs.
 fn can_play(group: &Presentation) -> bool {
-    let game = &group.game;
-    game.executable_path().is_some_and(|p| !p.is_empty())
-        || (game.shop() == "launchbox"
-            && game
-                .get("discs")
-                .and_then(Value::as_array)
-                .is_some_and(|d| !d.is_empty()))
+    group.game.is_playable()
 }
 
 /// Remove files' Hydra target: the member with a download folder.

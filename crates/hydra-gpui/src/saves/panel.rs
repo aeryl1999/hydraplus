@@ -1,7 +1,7 @@
 //! A game's snapshots (the Saves page's list, and the game options' Saves
 //! category with the game's own settings), and the Saves settings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -9,15 +9,16 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Global, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
-use hydra_cloud_save::local::store::{Entry, Kind, Note};
+use hydra_cloud_save::local::store::{self, Cause, Entry, Kind, Note, Period};
 use hydra_cloud_save::local::{self, GameSettings, Settings};
 use hydra_cloud_save::model::GameId;
 
+use super::keep::{self, KeepBox};
 use super::questions::{self, path_box};
 use super::reload::Reload;
 use crate::app::{tr, tr_count, tr_with};
 use crate::cloud_save::panel::{card, spinner};
-use crate::components::checkbox::checkbox;
+use crate::components::checkbox::{check_box, checkbox};
 use crate::components::modal::{self, Confirm};
 use crate::components::prompt::{self, Prompt};
 use crate::components::select::{Select, SelectLook, SelectOption};
@@ -26,13 +27,13 @@ use crate::pages::settings::group;
 use crate::theme::{self, hex};
 use crate::ui_thread;
 
-const LIMITS: [u32; 6] = [3, 5, 10, 25, 50, 100];
 const NOTE_LENGTH: usize = 300;
 
 #[derive(Default)]
 struct Loaded {
     settings: Option<Settings>,
     entries: Vec<Entry>,
+    periods: HashMap<String, Period>,
     disk_size: u64,
     /// The locations the user added: as stored, and on this PC.
     folders: Vec<(String, String)>,
@@ -57,15 +58,16 @@ pub struct GameSaves {
     reload: Reload,
     /// The snapshot being restored.
     restoring: Option<String>,
-    limit: Select,
+    keep: Entity<KeepBox>,
     timer: Select,
+    selected: Option<HashSet<String>>,
     /// The snapshots showing their files.
     open_files: HashSet<String>,
 }
 
 pub struct GeneralSaves {
     settings: Settings,
-    limit: Select,
+    keep: Entity<KeepBox>,
     timer: Select,
 }
 
@@ -79,22 +81,23 @@ struct Panels(
 impl Global for Panels {}
 
 pub(super) fn install(cx: &mut App) {
-    let new = |view| GameSaves {
+    let new = |view, cx: &mut App| GameSaves {
         view,
         game: None,
         loaded: None,
         reload: Reload::default(),
         restoring: None,
-        limit: Select::default(),
+        keep: KeepBox::new(cx),
         timer: Select::default(),
+        selected: None,
         open_files: HashSet::new(),
     };
-    let options = cx.new(|_| new(View::Options));
-    let list = cx.new(|_| new(View::Page));
-    let window = cx.new(|_| new(View::Settings));
-    let general = cx.new(|_| GeneralSaves {
+    let options = cx.new(|cx| new(View::Options, cx));
+    let list = cx.new(|cx| new(View::Page, cx));
+    let window = cx.new(|cx| new(View::Settings, cx));
+    let general = cx.new(|cx| GeneralSaves {
         settings: Settings::default(),
-        limit: Select::default(),
+        keep: KeepBox::new(cx),
         timer: Select::default(),
     });
     cx.set_global(Panels(options, general, list, window));
@@ -107,7 +110,8 @@ fn show(entity: &Entity<GameSaves>, id: GameId, cx: &mut App) {
             s.game = Some(id);
             s.loaded = None;
             s.reload.expire();
-            s.limit.close();
+            s.selected = None;
+            s.keep.update(cx, |k, _| k.close());
             s.timer.close();
         }
         if s.reload.due(Instant::now()) {
@@ -218,6 +222,15 @@ fn load(game: &GameId) -> Loaded {
         }
         Err(error) => loaded.error = Some(error),
     }
+    if let Some(settings) = &loaded.settings {
+        let keep = settings.keep_of(game);
+        if keep.recent != 0 {
+            loaded.periods = store::kept(&loaded.entries, &settings.device, &keep, &chrono::Local)
+                .into_iter()
+                .filter_map(|(id, period)| Some((id, period?)))
+                .collect();
+        }
+    }
     loaded.folders = local::save_folders(&ctx, game).unwrap_or_else(|error| {
         log::warn!("[Saves] the added folders: {error}");
         Vec::new()
@@ -247,7 +260,12 @@ fn run(
 
 fn kind(entry: &Entry) -> SharedString {
     match entry.snapshot.kind {
-        Kind::Automatic => tr("saves.kind_automatic"),
+        Kind::Automatic => tr(match entry.snapshot.cause {
+            Some(Cause::Closed) => "saves.kind_automatic",
+            Some(Cause::Interval) => "saves.kind_interval",
+            Some(Cause::Scan) => "saves.kind_scan",
+            None => "saves.kind_unknown",
+        }),
         Kind::Manual => tr("saves.kind_manual"),
         Kind::BeforeRestore => match &entry.snapshot.restoring {
             Some(at) => tr_with(
@@ -259,28 +277,49 @@ fn kind(entry: &Entry) -> SharedString {
     }
 }
 
-fn limit_label(limit: u32) -> SharedString {
-    match limit {
-        0 => tr("saves.keep_all"),
-        n => tr_count("saves.keep_n", f64::from(n), &[]),
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Section {
+    Today,
+    Week,
+    ThisYear,
+    Year(i32),
+}
+
+fn section(taken: chrono::NaiveDate, today: chrono::NaiveDate) -> Section {
+    use chrono::Datelike;
+    match (today - taken).num_days() {
+        ..=0 => Section::Today,
+        1..7 => Section::Week,
+        _ if taken.year() == today.year() => Section::ThisYear,
+        _ => Section::Year(taken.year()),
     }
 }
 
-/// The choices, with `current` even when it isn't one of ours.
-fn limits(current: Option<u32>) -> Vec<SelectOption> {
-    let mut values = LIMITS.to_vec();
-    if let Some(n) = current.filter(|n| *n != 0 && !LIMITS.contains(n)) {
-        values.push(n);
-        values.sort_unstable();
+fn section_of(entry: &Entry) -> Section {
+    let taken = chrono::DateTime::parse_from_rfc3339(&entry.snapshot.created_at)
+        .unwrap_or_default()
+        .with_timezone(&chrono::Local);
+    section(taken.date_naive(), chrono::Local::now().date_naive())
+}
+
+fn section_name(section: Section) -> SharedString {
+    match section {
+        Section::Today => tr("saves.section_today"),
+        Section::Week => tr("saves.section_week"),
+        Section::ThisYear => tr("saves.section_year"),
+        Section::Year(year) => year.to_string().into(),
     }
-    values.push(0);
-    values
-        .into_iter()
-        .map(|n| SelectOption::new(n.to_string(), limit_label(n)))
+}
+
+fn section_ids(entries: &[Entry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| !e.note.keep)
+        .map(|e| e.snapshot.id.clone())
         .collect()
 }
 
-const FIT: SelectLook = SelectLook {
+pub(super) const FIT: SelectLook = SelectLook {
     fit_content: true,
     disabled: false,
 };
@@ -453,11 +492,11 @@ fn file_tree(id: SharedString, entry: &Entry) -> AnyElement {
         .into_any_element()
 }
 
-fn column(gap: f32) -> gpui::Div {
+pub(super) fn column(gap: f32) -> gpui::Div {
     div().flex().flex_col().gap(px(gap))
 }
 
-fn small(text: impl Into<SharedString>) -> gpui::Div {
+pub(super) fn small(text: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(px(theme::SMALL_SIZE))
         .text_color(theme::with_alpha(hex(theme::BODY), 0.7))
@@ -499,9 +538,7 @@ impl GameSaves {
 
     fn update(&self, change: impl FnOnce(&mut GameSettings) + Send + 'static) {
         if let Some(game) = self.game.clone() {
-            run("saves.settings_failed", move |ctx| {
-                local::update_game(ctx, &game, change)
-            });
+            update_game(game, change);
         }
     }
 
@@ -567,12 +604,177 @@ impl GameSaves {
                 true,
                 move |_, _| {
                     run("saves.delete_failed", move |ctx| {
-                        local::delete(ctx, &game, &id)
+                        local::delete(ctx, &game, &[id])
                     })
                 },
             ),
             cx,
         );
+    }
+
+    fn ticked(&self) -> Vec<&Entry> {
+        let (Some(selected), Some(loaded)) = (&self.selected, &self.loaded) else {
+            return Vec::new();
+        };
+        loaded
+            .entries
+            .iter()
+            .filter(|e| selected.contains(&e.snapshot.id))
+            .collect()
+    }
+
+    fn tick(&mut self, ids: &[String], on: bool, cx: &mut Context<Self>) {
+        if let Some(selected) = self.selected.as_mut() {
+            for id in ids {
+                if on {
+                    selected.insert(id.clone());
+                } else {
+                    selected.remove(id);
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    fn ask_delete_ticked(&self, cx: &mut Context<Self>) {
+        let ticked = self.ticked();
+        let Some(game) = self.game.clone().filter(|_| !ticked.is_empty()) else {
+            return;
+        };
+        let mut text = tr("saves.delete_many_text").to_string();
+        let wanted = ticked.iter().filter(|e| !e.prunable()).count();
+        if wanted > 0 {
+            text = format!(
+                "{text} {}",
+                tr_count("saves.delete_many_kept", wanted as f64, &[])
+            );
+        }
+        let ids: Vec<String> = ticked.iter().map(|e| e.snapshot.id.clone()).collect();
+        let weak = cx.entity().downgrade();
+        modal::confirm(
+            Confirm::new(
+                tr_count("saves.delete_many_title", ids.len() as f64, &[]),
+                text.into(),
+                tr("saves.delete"),
+                tr("saves.cancel"),
+                true,
+                move |_, cx| {
+                    let _ = weak.update(cx, |s, cx| {
+                        s.selected = None;
+                        cx.notify();
+                    });
+                    run("saves.delete_failed", move |ctx| {
+                        local::delete(ctx, &game, &ids)
+                    })
+                },
+            ),
+            cx,
+        );
+    }
+
+    pub(super) fn selection_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.selected.as_ref()?;
+        let count = self.ticked().len();
+        Some(
+            div()
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .p(px(8.))
+                .pl(px(16.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(hex(theme::DARK_BACKGROUND))
+                .child(
+                    div()
+                        .mr(px(16.))
+                        .text_color(hex(theme::MUTED))
+                        .child(tr_count("saves.selected", count as f64, &[])),
+                )
+                .child(
+                    button("saves-select-cancel", ButtonTheme::Outline)
+                        .label(tr("saves.cancel"))
+                        .on_click(cx.listener(|s: &mut Self, _, _, cx| {
+                            s.selected = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button("saves-select-delete", ButtonTheme::Danger)
+                        .glyph("trash-14", 14.)
+                        .label(tr("saves.delete"))
+                        .disabled(count == 0 || self.restoring.is_some())
+                        .on_click(cx.listener(|s: &mut Self, _, _, cx| s.ask_delete_ticked(cx))),
+                ),
+        )
+    }
+
+    fn sections(&self, running: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let entries = self.loaded.as_ref().map_or(&[][..], |l| &l.entries);
+        let mut list = column(16.);
+        for (i, group) in entries
+            .chunk_by(|a, b| section_of(a) == section_of(b))
+            .enumerate()
+        {
+            let name = section_name(section_of(&group[0]));
+            let title: AnyElement = match &self.selected {
+                Some(selected) => {
+                    let ids = section_ids(group);
+                    let on = !ids.is_empty() && ids.iter().all(|id| selected.contains(id));
+                    checkbox(
+                        SharedString::from(format!("saves-section-{i}")),
+                        on,
+                        name,
+                        ids.is_empty(),
+                    )
+                    .pl(px(13.))
+                    .on_click(cx.listener(move |s: &mut Self, _, _, cx| s.tick(&ids, !on, cx)))
+                    .into_any_element()
+                }
+                None => small(name).into_any_element(),
+            };
+            let select = (i == 0).then(|| {
+                let theme = if self.selected.is_some() {
+                    ButtonTheme::Primary
+                } else {
+                    ButtonTheme::Outline
+                };
+                crate::components::tooltip::attach(
+                    button("saves-select", theme)
+                        .small(true)
+                        .glyph("list-checks", 16.)
+                        .on_click(cx.listener(|s: &mut Self, _, _, cx| {
+                            s.selected = match s.selected {
+                                Some(_) => None,
+                                None => Some(HashSet::new()),
+                            };
+                            cx.notify();
+                        })),
+                    "saves-select",
+                    tr("saves.select"),
+                    crate::components::tooltip::Place::Top,
+                )
+            });
+            list = list.child(
+                column(8.)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(title)
+                            .children(select),
+                    )
+                    .children(
+                        group
+                            .iter()
+                            .map(|entry| self.snapshot(entry, running, window, cx)),
+                    ),
+            );
+        }
+        list
     }
 
     fn ask_restore(&self, entry: &Entry, cx: &mut Context<Self>) {
@@ -674,6 +876,66 @@ impl GameSaves {
             snapshot.device_name,
             super::size(snapshot.size())
         );
+        let mut title = super::when(&snapshot.created_at).to_string();
+        if !entry.note.text.is_empty() {
+            title = format!("{title} · \u{201c}{}\u{201d}", entry.note.text);
+        }
+        let period = self
+            .loaded
+            .as_ref()
+            .and_then(|l| l.periods.get(&snapshot.id))
+            .map(|p| {
+                div()
+                    .flex_none()
+                    .px(px(8.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme::border())
+                    .text_size(px(theme::TINY_SIZE))
+                    .text_color(hex(theme::BODY))
+                    .child(keep::period_name(*p))
+            });
+        if let Some(selected) = &self.selected {
+            let on = selected.contains(&snapshot.id);
+            let (ids, group) = ([snapshot.id.clone()], id("tick"));
+            return card()
+                .id(group.clone())
+                .group(group.clone())
+                .flex_row()
+                .items_center()
+                .when(on, |d| {
+                    d.bg(theme::with_alpha(hex(0xffffff), 0.08))
+                        .border_color(theme::with_alpha(hex(0xffffff), 0.35))
+                })
+                .cursor_pointer()
+                .map(crate::components::focus::keyboard_button)
+                .on_click(cx.listener(move |s: &mut Self, _, _, cx| s.tick(&ids, !on, cx)))
+                .child(check_box(on, false, group))
+                .child(
+                    column(2.)
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(heading(title.into()))
+                                .when(entry.note.keep, |d| {
+                                    d.child(
+                                        gpui::svg()
+                                            .path(crate::assets::icon("pin"))
+                                            .size(px(14.))
+                                            .flex_none()
+                                            .text_color(hex(theme::BODY)),
+                                    )
+                                })
+                                .children(period),
+                        )
+                        .child(small(details)),
+                )
+                .into_any_element();
+        }
         let action = |what: &str, theme: ButtonTheme| button(id(what), theme).small(true);
         let icon_only = |what: &str, button: gpui::Stateful<gpui::Div>, label: SharedString| {
             crate::components::tooltip::attach(
@@ -745,10 +1007,6 @@ impl GameSaves {
                     )
                     .into_any_element()
             });
-        let mut title = super::when(&snapshot.created_at).to_string();
-        if !entry.note.text.is_empty() {
-            title = format!("{title} · \u{201c}{}\u{201d}", entry.note.text);
-        }
         let open = self.open_files.contains(&snapshot.id);
         let toggle = snapshot.id.clone();
         card()
@@ -785,7 +1043,8 @@ impl GameSaves {
                                     .flex_none()
                                     .text_color(hex(theme::BODY)),
                             )
-                            .child(heading(title.into())),
+                            .child(heading(title.into()))
+                            .children(period),
                     )
                     .child(small(details))
                     .when(!entry.complete, |d| {
@@ -849,25 +1108,8 @@ impl GameSaves {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let own = settings.game(game);
-        let mut options = vec![
-            SelectOption::new("", limit_label(settings.limit)).note(tr("saves.global_default")),
-        ];
-        options.extend(limits(own.limit));
-        let value = own.limit.map(|n| n.to_string()).unwrap_or_default();
-        let limit = self.limit.render_with(
-            "saves-game-limit",
-            &options,
-            &value,
-            false,
-            FIT,
-            window,
-            cx,
-            |s: &mut Self| &mut s.limit,
-            |s: &mut Self, value, _, _| {
-                let limit = value.parse().ok();
-                s.update(move |g| g.limit = limit);
-            },
-        );
+        self.keep
+            .update(cx, |k, cx| k.set(settings, Some(game), cx));
         let mut options = vec![
             SelectOption::new("", timer_label(settings.timer)).note(tr("saves.global_default")),
         ];
@@ -925,8 +1167,7 @@ impl GameSaves {
             .child(
                 column(8.)
                     .child(heading(tr("saves.limit")))
-                    .child(div().flex().child(limit))
-                    .child(small(tr("saves.limit_text"))),
+                    .child(self.keep.clone()),
             )
             .child(
                 column(4.)
@@ -1058,16 +1299,11 @@ impl GameSaves {
                 .text_color(hex(theme::WARNING))
             });
         let running = crate::services::games::is_running(&game.level_key(), cx);
-        let entries: Vec<AnyElement> = loaded
-            .entries
-            .iter()
-            .map(|entry| self.snapshot(entry, running, window, cx))
-            .collect();
         column(8.)
             .children(error)
             .children(large)
             .when(running, |d| d.child(small(tr("saves.close_to_restore"))))
-            .children(entries)
+            .child(self.sections(running, window, cx))
     }
 }
 
@@ -1135,11 +1371,6 @@ impl Render for GameSaves {
                 &[("size", super::size(loaded.disk_size).into())],
             )
         };
-        let entries: Vec<AnyElement> = loaded
-            .entries
-            .iter()
-            .map(|entry| self.snapshot(entry, running, window, cx))
-            .collect();
         let large = loaded
             .entries
             .first()
@@ -1177,7 +1408,8 @@ impl Render for GameSaves {
             .when(running && !loaded.entries.is_empty(), |d| {
                 d.child(small(tr("saves.close_to_restore")))
             })
-            .child(column(8.).children(entries))
+            .children(self.selection_bar(cx).map(|bar| div().flex().child(bar)))
+            .child(self.sections(running, window, cx))
             .child(self.options(settings, game, &loaded.folders, window, cx))
     }
 }
@@ -1190,7 +1422,13 @@ impl GeneralSaves {
     }
 }
 
-fn update_general(change: impl FnOnce(&mut Settings) + Send + 'static) {
+pub(super) fn update_game(game: GameId, change: impl FnOnce(&mut GameSettings) + Send + 'static) {
+    run("saves.settings_failed", move |ctx| {
+        local::update_game(ctx, &game, change)
+    });
+}
+
+pub(super) fn update_general(change: impl FnOnce(&mut Settings) + Send + 'static) {
     run("saves.settings_failed", move |ctx| {
         local::update_settings(ctx, change).map(|_| ())
     });
@@ -1222,21 +1460,8 @@ impl Render for GeneralSaves {
                     })
                     .on_click(|_, _, cx| questions::ask_folder(cx)),
             );
-        let limit = self.limit.render_with(
-            "saves-limit",
-            &limits(Some(self.settings.limit)),
-            &self.settings.limit.to_string(),
-            false,
-            FIT,
-            window,
-            cx,
-            |s: &mut Self| &mut s.limit,
-            |_: &mut Self, value, _, _| {
-                if let Ok(limit) = value.parse() {
-                    update_general(move |s| s.limit = limit);
-                }
-            },
-        );
+        let settings = &self.settings;
+        self.keep.update(cx, |k, cx| k.set(settings, None, cx));
         let timer = self.timer.render_with(
             "saves-timer",
             &timers(Some(self.settings.timer)),
@@ -1277,8 +1502,7 @@ impl Render for GeneralSaves {
                         .child(
                             column(8.)
                                 .child(label(tr("saves.limit")))
-                                .child(div().flex().child(limit))
-                                .child(small(tr("saves.limit_text"))),
+                                .child(self.keep.clone()),
                         )
                         .child(
                             column(4.)
@@ -1328,6 +1552,22 @@ mod tests {
                 row(2, "slot2.sav", Some(2)),
             ]
         );
+    }
+
+    #[test]
+    fn sections_follow_the_calendar() {
+        use super::Section::*;
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        for (taken, today, section) in [
+            (day(2026, 12, 29), day(2026, 12, 29), Today),
+            (day(2026, 12, 30), day(2026, 12, 29), Today),
+            (day(2026, 12, 28), day(2026, 12, 29), Week),
+            (day(2025, 12, 30), day(2026, 1, 2), Week),
+            (day(2026, 12, 22), day(2026, 12, 29), ThisYear),
+            (day(2025, 12, 20), day(2026, 1, 2), Year(2025)),
+        ] {
+            assert_eq!(super::section(taken, today), section, "{taken} on {today}");
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ use hydra_cloud_save::local::{self, Launch, Side};
 use hydra_cloud_save::model::GameId;
 
 use super::Answer;
+use super::keep::{self, PRESETS};
 use super::panel::GameSaves;
 use crate::app::{tr, tr_with};
 use crate::assets::icon;
@@ -25,6 +26,7 @@ use crate::theme::{self, ease, hex, white};
 use crate::ui_thread;
 
 const WIDTH: f32 = 560.;
+const STANDARD: usize = 1;
 
 enum Question {
     /// A game's own save settings, from the Saves page.
@@ -37,6 +39,9 @@ enum Question {
         creating: bool,
         location: PathBuf,
         error: Option<SharedString>,
+    },
+    Keep {
+        picked: usize,
     },
     Save {
         game: GameId,
@@ -165,14 +170,25 @@ impl Questions {
         ui_thread::spawn(
             "saves-folder",
             move || match hydra_cloud_save::ctx::try_ctx() {
-                Some(ctx) => local::use_folder(&ctx, &folder, create).map(|()| folder),
+                Some(ctx) => {
+                    let first = local::settings(&ctx).folder.is_none();
+                    local::use_folder(&ctx, &folder, create).map(|()| (folder, first))
+                }
                 None => Err("local_saves_no_context".into()),
             },
             move |result, cx| {
                 match result {
-                    Ok(folder) => {
+                    Ok((folder, first)) => {
                         std::thread::spawn(crate::screenshots::input::restart);
-                        let _ = weak.update(cx, |q, cx| q.close(cx));
+                        let _ = weak.update(cx, |q, cx| {
+                            if first {
+                                let question = Question::Keep { picked: STANDARD };
+                                q.open = Some((question, ModalAnim::opening()));
+                                cx.notify();
+                            } else {
+                                q.close(cx);
+                            }
+                        });
                         toast::success(
                             tr_with(
                                 "saves.folder_set",
@@ -443,6 +459,119 @@ impl Questions {
             .into_any_element()
     }
 
+    fn keep(&self, picked: usize, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = PRESETS[picked].1;
+        column(16.)
+            .child(
+                column(8.).children(PRESETS.iter().enumerate().map(|(i, (name, _))| {
+                    let on = i == picked;
+                    div()
+                        .id(SharedString::from(format!("saves-keep-{name}")))
+                        .px(px(16.))
+                        .py(px(14.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if on {
+                            hex(theme::MUTED)
+                        } else {
+                            theme::border()
+                        })
+                        .bg(white(if on { 0.06 } else { 0.02 }))
+                        .transitions(|t| {
+                            t.bg(millis(200).with_easing(ease))
+                                .border_color(millis(200).with_easing(ease))
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                            if let Some((Question::Keep { picked }, _)) = q.open.as_mut() {
+                                *picked = i;
+                                cx.notify();
+                            }
+                        }))
+                        .map(crate::components::focus::keyboard_button)
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .size(px(18.))
+                                .flex_none()
+                                .rounded_full()
+                                .border(px(if on { 5. } else { 1. }))
+                                .border_color(if on { hex(0xffffff) } else { white(0.5) }),
+                        )
+                        .child(
+                            column(2.)
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(hex(theme::MUTED))
+                                        .child(tr(&if i == STANDARD {
+                                            "saves.keep_recommended".to_string()
+                                        } else {
+                                            format!("saves.keep_{name}")
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(theme::HINT_SIZE))
+                                        .text_color(hex(theme::BODY))
+                                        .child(tr(&format!("saves.keep_{name}_text"))),
+                                ),
+                        )
+                })),
+            )
+            .child(
+                div()
+                    .p(px(12.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(hex(theme::DARK_BACKGROUND))
+                    .flex()
+                    .children(keep::numbers(&chosen).into_iter().map(|(name, n)| {
+                        column(2.)
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(hex(theme::MUTED))
+                                    .child(if n == 0 {
+                                        tr("saves.timer_off")
+                                    } else {
+                                        n.to_string().into()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(theme::SMALL_SIZE))
+                                    .text_color(hex(theme::BODY))
+                                    .child(name),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::SMALL_SIZE))
+                    .text_color(hex(theme::BODY))
+                    .child(tr("saves.keep_note")),
+            )
+            .child(
+                actions().child(
+                    button("saves-keep-done", ButtonTheme::Primary)
+                        .label(tr("saves.done"))
+                        .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                            super::panel::update_general(move |s| s.set_keep(chosen));
+                            q.close(cx);
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn dont_start(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         button("saves-dont-start", ButtonTheme::Outline)
             .label(tr("saves.dont_start"))
@@ -580,6 +709,11 @@ impl Render for Questions {
                 tr("saves.where"),
                 Some(tr("saves.where_text")),
                 self.folder(*creating, location, error.clone(), cx),
+            ),
+            Question::Keep { picked } => (
+                tr("saves.keep_question"),
+                Some(tr("saves.keep_question_text")),
+                self.keep(*picked, cx),
             ),
             Question::Save {
                 title,

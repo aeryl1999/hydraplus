@@ -5,14 +5,14 @@
 //! new folders, and the library reloads when a game got or lost its
 //! executable.
 //!
-//! The watched folders' file lists (names, sizes, modification times of the
-//! manifests only) are polled every 2 seconds on one background thread,
-//! which sees the changes without a file-watching dependency. The refreshes
-//! go through `hydra_core::steam_link`.
+//! The folders' file lists (names, sizes, modification times of the manifests
+//! only) are compared when Hydra+ starts, when the library opens and on a Steam
+//! import, on one background thread that sleeps in between. The refreshes go
+//! through `hydra_core::steam_link`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use hydra_core::api::HydraApi;
@@ -21,8 +21,6 @@ use hydra_db::Db;
 
 const MANIFEST_CHECK_DELAY: Duration = Duration::from_millis(3000);
 const MANIFEST_RECHECK_DELAY: Duration = Duration::from_millis(30000);
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-const TICK: Duration = Duration::from_millis(500);
 const LIBRARY_FOLDERS_FILE_NAME: &str = "libraryfolders.vdf";
 
 /// What a watched folder held at the last look: the files that matter.
@@ -34,8 +32,36 @@ struct Watch {
     directories: HashMap<PathBuf, Snapshot>,
     check_timers: HashMap<String, Instant>,
     recheck_timers: HashMap<String, Instant>,
-    rewatch_at: Option<Instant>,
-    last_poll: Option<Instant>,
+    check_at: Option<Instant>,
+}
+
+impl Watch {
+    fn next_due(&self) -> Option<Instant> {
+        self.check_timers
+            .values()
+            .chain(self.recheck_timers.values())
+            .chain(self.check_at.as_ref())
+            .min()
+            .copied()
+    }
+}
+
+static WAKE: Condvar = Condvar::new();
+
+fn wait_until_due() {
+    let mut guard = watch().lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let now = Instant::now();
+        guard = match guard.next_due() {
+            Some(due) if due <= now => return,
+            Some(due) => {
+                WAKE.wait_timeout(guard, due - now)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => WAKE.wait(guard).unwrap_or_else(|e| e.into_inner()),
+        };
+    }
 }
 
 fn watch() -> &'static Mutex<Watch> {
@@ -64,13 +90,14 @@ fn take_handles() -> bool {
     true
 }
 
-/// UI thread: watch every library's `steamapps` and Steam's `config`
-/// folder (new ones only; the folders are read on the watcher's thread).
+/// UI thread: check every library's `steamapps` and Steam's `config` folder
+/// once (the folders are read on the watcher's thread).
 pub fn watch_libraries() {
     if !take_handles() {
         return;
     }
-    with(|w| w.rewatch_at = Some(Instant::now()));
+    with(|w| w.check_at = Some(Instant::now()));
+    WAKE.notify_all();
 }
 
 /// UI thread: after `steam://install` or `steam://uninstall`, refresh the
@@ -81,10 +108,11 @@ pub fn watch_app_install(steam_app_id: &str) {
     }
     let app = steam_app_id.to_string();
     with(|w| {
-        w.rewatch_at = Some(Instant::now());
+        w.check_at = Some(Instant::now());
         w.check_timers
             .insert(app, Instant::now() + MANIFEST_CHECK_DELAY);
     });
+    WAKE.notify_all();
 }
 
 fn snapshot(directory: &Path) -> std::io::Result<Snapshot> {
@@ -132,7 +160,7 @@ fn changed_files(before: &Snapshot, after: &Snapshot) -> Vec<String> {
 /// refreshes are scheduled.
 fn on_file_changed(w: &mut Watch, file_name: &str, now: Instant) {
     if file_name == LIBRARY_FOLDERS_FILE_NAME {
-        w.rewatch_at = Some(now + MANIFEST_CHECK_DELAY);
+        w.check_at = Some(now + MANIFEST_CHECK_DELAY);
         return;
     }
     let Some(app_id) = steam_link_app_id(file_name) else {
@@ -144,22 +172,22 @@ fn on_file_changed(w: &mut Watch, file_name: &str, now: Instant) {
         .insert(app_id, now + MANIFEST_RECHECK_DELAY);
 }
 
-/// The watcher's thread: rewatch, poll, run what is due.
+/// The watcher's thread: check the folders when asked, run what is due.
 fn run() {
     loop {
-        std::thread::sleep(TICK);
+        wait_until_due();
         let now = Instant::now();
-        let rewatch = with(|w| {
-            let due = w.rewatch_at.is_some_and(|t| t <= now);
+        let check = with(|w| {
+            let due = w.check_at.is_some_and(|t| t <= now);
             if due {
-                w.rewatch_at = None;
+                w.check_at = None;
             }
             due
         });
-        if rewatch {
+        if check {
             rewatch_libraries();
+            compare(now);
         }
-        poll(now);
         let (handles, due) = with(|w| {
             let mut due = Vec::new();
             for timers in [&mut w.check_timers, &mut w.recheck_timers] {
@@ -288,16 +316,8 @@ fn log_unwatchable(action: &str, directory: &Path, error: &std::io::Error) {
 
 /// One look at every watched folder; a folder that can't be read any more
 /// stops being watched.
-fn poll(now: Instant) {
-    let directories: Vec<PathBuf> = with(|w| {
-        if w.last_poll
-            .is_some_and(|t| now.duration_since(t) < POLL_INTERVAL)
-        {
-            return Vec::new();
-        }
-        w.last_poll = Some(now);
-        w.directories.keys().cloned().collect()
-    });
+fn compare(now: Instant) {
+    let directories: Vec<PathBuf> = with(|w| w.directories.keys().cloned().collect());
     for directory in directories {
         let after = snapshot(&directory);
         with(|w| {

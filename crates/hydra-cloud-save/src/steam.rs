@@ -257,6 +257,57 @@ pub fn store_user_context(steam_path: &str) -> StoreUserContext {
     }
 }
 
+fn account_id32(steam_id64: &str) -> Option<String> {
+    to_steam_account(steam_id64, "linked")?.account_id32
+}
+
+#[cfg(not(windows))]
+pub fn auto_login_account(steam_path: &str) -> Option<KnownStoreAccount> {
+    let path = Path::new(steam_path).join("config").join("loginusers.vdf");
+    parse_auto_login(&std::fs::read_to_string(path).ok()?)
+}
+
+#[cfg(windows)]
+pub fn auto_login_account(_steam_path: &str) -> Option<KnownStoreAccount> {
+    None
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_auto_login(content: &str) -> Option<KnownStoreAccount> {
+    let (root, _) = parse_object(&tokenize(content)?, 0, false)?;
+    let Some(Vdf::Object(users)) = get_ci(&root, "users") else {
+        return None;
+    };
+    let mut chosen = users.iter().filter_map(|(id, details)| match details {
+        Vdf::Object(details)
+            if matches!(get_ci(details, "AutoLogin"), Some(Vdf::Text(v)) if v == "1") =>
+        {
+            to_steam_account(id, "active-login")
+        }
+        _ => None,
+    });
+    let account = chosen.next()?;
+    chosen.next().is_none().then_some(account)
+}
+
+pub fn pick_account(
+    linked: Option<&str>,
+    context: StoreUserContext,
+    auto_login: Option<KnownStoreAccount>,
+) -> Option<String> {
+    if let Some(linked) = linked.and_then(account_id32) {
+        return Some(linked);
+    }
+    context
+        .active
+        .or(auto_login)
+        .or_else(|| match context.known.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        })?
+        .account_id32
+}
+
 /// The accounts Steam lists in `config/loginusers.vdf`.
 #[cfg(not(windows))]
 fn login_users(root: &Path) -> StoreUserContext {
@@ -293,4 +344,61 @@ fn active_account_id() -> Option<u32> {
         .ok()?;
     let id: u32 = key.get_value("ActiveUser").ok()?;
     (id != 0).then_some(id)
+}
+
+#[cfg(test)]
+mod steam_account_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn id64(account: u32) -> String {
+        (STEAM_INDIVIDUAL_ACCOUNT_BASE + u64::from(account)).to_string()
+    }
+
+    fn login_users_file(accounts: &std::collections::BTreeMap<u32, bool>, flag: &str) -> String {
+        let users: String = accounts
+            .iter()
+            .map(|(account, on)| {
+                format!(
+                    "\"{}\" {{ \"{flag}\" \"{}\" }}\n",
+                    id64(*account),
+                    u8::from(*on)
+                )
+            })
+            .collect();
+        format!("\"users\"\n{{\n{users}}}\n")
+    }
+
+    proptest! {
+        #[test]
+        fn the_active_account_is_found_in_old_and_new_steam_files(
+            accounts in prop::collection::btree_map(1u32.., any::<bool>(), 1..8),
+            new_format in any::<bool>(),
+        ) {
+            let flag = if new_format { "AutoLogin" } else { "MostRecent" };
+            let file = login_users_file(&accounts, flag);
+            let picked = pick_account(None, parse_store_user_context(&file), parse_auto_login(&file));
+            let on: Vec<u32> = accounts.iter().filter(|(_, on)| **on).map(|(id, _)| *id).collect();
+            let expected = match (on.as_slice(), accounts.len()) {
+                ([only], _) => Some(only.to_string()),
+                (_, 1) => accounts.keys().next().map(u32::to_string),
+                _ => None,
+            };
+            prop_assert_eq!(picked, expected);
+        }
+
+        #[test]
+        fn the_linked_account_always_wins(
+            linked in 1u32..,
+            accounts in prop::collection::btree_map(1u32.., any::<bool>(), 0..8),
+        ) {
+            let file = login_users_file(&accounts, "AutoLogin");
+            let picked = pick_account(
+                Some(&id64(linked)),
+                parse_store_user_context(&file),
+                parse_auto_login(&file),
+            );
+            prop_assert_eq!(picked, Some(linked.to_string()));
+        }
+    }
 }

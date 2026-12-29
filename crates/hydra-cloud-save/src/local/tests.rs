@@ -111,7 +111,7 @@ impl Pc {
     }
 
     fn close(&self) -> Taken {
-        take(&self.ctx, &game(), Kind::Automatic).unwrap()
+        take_automatic(&self.ctx, &game(), Cause::Closed).unwrap()
     }
 
     fn launch(&self) -> Launch {
@@ -283,24 +283,63 @@ fn a_snapshot_still_arriving_is_waited_for() {
 fn the_limit_and_the_exclusions_apply() {
     let (_root, desktop, _deck) = two_pcs();
     update_game(&desktop.ctx, &game(), |g| {
-        g.limit = Some(2);
+        g.set_keep(Some(Keep {
+            recent: 2,
+            periods: [0; 5],
+        }));
         g.exclude = vec!["*.log".into(), "Mods/*".into()];
     })
     .unwrap();
     desktop.write("saves/debug.log", "noise");
     desktop.write("saves/mods/a/b.pak", "mod");
-    take(&desktop.ctx, &game(), Kind::Manual).ok();
+    take(&desktop.ctx, &game()).ok();
     for n in 0..4 {
         desktop.play(&format!("save {n}"));
     }
     let entries = desktop.list();
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|e| e.snapshot.files.len() == 1));
-    take(&desktop.ctx, &game(), Kind::Manual).unwrap();
+    take(&desktop.ctx, &game()).unwrap();
     desktop.play("save 5");
     desktop.play("save 6");
     let kinds: Vec<Kind> = desktop.list().iter().map(|e| e.snapshot.kind).collect();
     assert_eq!(kinds, [Kind::Automatic, Kind::Automatic, Kind::Manual]);
+}
+
+#[test]
+fn a_pc_prunes_its_own_snapshots_only() {
+    let (_root, desktop, deck) = two_pcs();
+    deck.play("one");
+    deck.play("two");
+    update_settings(&desktop.ctx, |s| {
+        s.set_keep(Keep {
+            recent: 1,
+            periods: [0; 5],
+        })
+    })
+    .unwrap();
+    desktop.play("three");
+    desktop.play("four");
+    let of = |pc: &Pc| {
+        let device = settings(&pc.ctx).device;
+        let own = |e: &&Entry| e.snapshot.device == device;
+        desktop.list().iter().filter(own).count()
+    };
+    assert_eq!((of(&desktop), of(&deck)), (1, 2));
+}
+
+#[test]
+fn a_limit_from_1_0_0_stays_and_gets_the_timeline() {
+    let old = r#"{"limit":50,"games":{"steam:42":{"limit":0},"steam:7":{}}}"#;
+    let settings: Settings = serde_json::from_str(old).unwrap();
+    let keep = |recent| Keep {
+        recent,
+        periods: Keep::STANDARD.periods,
+    };
+    assert_eq!(settings.keep_of(&GameId::new("steam", "7")), keep(50));
+    assert_eq!(settings.keep_of(&game()), keep(0));
+    assert_eq!(keep(0).most(), None);
+    assert_eq!(Keep::STANDARD.most(), Some(46));
 }
 
 #[test]
@@ -361,8 +400,9 @@ fn a_running_game_is_due_each_time_its_interval_has_passed() {
 }
 
 mod properties {
-    use super::super::store::{self, Entry, Kind, Note, Snapshot, Store};
+    use super::super::store::{self, Entry, Keep, Kind, Note, Snapshot, Store};
     use crate::model::{GameId, SnapshotFile};
+    use chrono::{DateTime, Duration, TimeZone, Utc};
     use proptest::prelude::*;
     use std::collections::BTreeMap;
 
@@ -370,8 +410,9 @@ mod properties {
         Snapshot {
             format: 1,
             id: format!("{n:04}"),
-            created_at: String::new(),
+            created_at: at(n as i64 * 40).to_rfc3339(),
             kind,
+            cause: None,
             restoring: None,
             device: device.into(),
             device_name: device.into(),
@@ -388,6 +429,39 @@ mod properties {
         }
     }
 
+    fn at(minutes: i64) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2025, 11, 3, 18, 0, 0).unwrap() + Duration::minutes(minutes)
+    }
+
+    fn keep() -> impl Strategy<Value = Keep> {
+        (1u32..6, prop::array::uniform5(0u32..5))
+            .prop_map(|(recent, periods)| Keep { recent, periods })
+    }
+
+    fn history(gaps: &[i64]) -> Vec<Entry> {
+        let mut minutes = 0;
+        let mut entries: Vec<Entry> = gaps
+            .iter()
+            .enumerate()
+            .map(|(n, gap)| {
+                minutes += gap;
+                let mut snapshot = snapshot(n as u64, Kind::Automatic, "pc", vec![]);
+                snapshot.created_at = at(minutes).to_rfc3339();
+                Entry {
+                    snapshot,
+                    note: Note::default(),
+                    complete: true,
+                }
+            })
+            .collect();
+        entries.reverse();
+        entries
+    }
+
+    fn ids(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|e| e.snapshot.id.as_str()).collect()
+    }
+
     fn digest(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(bytes))
@@ -402,6 +476,42 @@ mod properties {
     }
 
     proptest! {
+        #[test]
+        fn a_long_session_leaves_the_save_from_the_day_before(
+            step in 1i64..60,
+            count in 1usize..400,
+            recent in 1u32..20,
+            daily in 2u32..10,
+        ) {
+            let mut gaps = vec![180, 12 * 60];
+            gaps.extend(vec![step; count.min((14 * 60 / step) as usize)]);
+            let entries = history(&gaps);
+            let keep = Keep { recent, periods: [0, daily, 0, 0, 0] };
+            let gone = store::over_limit(&entries, "pc", &keep, &Utc);
+            prop_assert!(!gone.contains(&entries.last().unwrap().snapshot.id));
+        }
+
+        #[test]
+        fn pruning_as_it_goes_loses_nothing(
+            gaps in prop::collection::vec(prop_oneof![1i64..90, 60i64..3000, 1000i64..90_000], 1..60),
+            keep in keep(),
+        ) {
+            let all = history(&gaps);
+            let mut left: Vec<Entry> = Vec::new();
+            for entry in all.iter().rev() {
+                left.insert(0, entry.clone());
+                let gone = store::over_limit(&left, "pc", &keep, &Utc);
+                left.retain(|e| !gone.contains(&e.snapshot.id));
+            }
+            let kept = store::kept(&all, "pc", &keep, &Utc);
+            let mut whole = all.clone();
+            whole.retain(|e| kept.contains_key(&e.snapshot.id));
+            prop_assert_eq!(ids(&left), ids(&whole));
+            prop_assert!(left.len() as u32 <= keep.most().unwrap());
+        }
+    }
+
+    proptest! {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
         /// Whatever is deleted or pruned, every snapshot left gives back the
@@ -412,7 +522,8 @@ mod properties {
                 (kind(), any::<bool>(), any::<bool>(), prop::collection::vec(0u8..6, 1..4)),
                 1..8,
             ),
-            limit in 0u32..4,
+            recent in 0u32..4,
+            periods in prop::array::uniform5(0u32..2),
             deleted in any::<prop::sample::Index>(),
         ) {
             let root = std::env::temp_dir()
@@ -452,11 +563,12 @@ mod properties {
                 store.put_note(&game, &s.id, &Note { text: String::new(), keep: *keep }).unwrap();
             }
             let entries = store.list(&game).unwrap().entries;
-            let pruned = store::over_limit(&entries, limit);
+            let pruned = store::over_limit(&entries, "pc", &Keep { recent, periods }, &Utc);
             let heads: Vec<&str> = store::heads(&entries).iter().map(|e| e.snapshot.id.as_str()).collect();
             for e in &entries {
                 if pruned.contains(&e.snapshot.id) {
                     prop_assert!(e.prunable() && !heads.contains(&e.snapshot.id.as_str()));
+                    prop_assert_eq!(&e.snapshot.device, "pc");
                 }
             }
             let mut gone = pruned;

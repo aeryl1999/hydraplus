@@ -115,6 +115,10 @@ impl Events for AppEvents {
             .unwrap_or(true)
     }
 
+    fn steam_account(&self) -> Option<String> {
+        super::steam_import::checked_account()
+    }
+
     fn capture_souvenir(&self, request: SouvenirRequest, current: &dyn Fn() -> bool) -> bool {
         crate::souvenir_capture::capture(request, current)
     }
@@ -476,6 +480,23 @@ pub fn reset_game(
     result
 }
 
+pub fn sync_steam_history(
+    account_id: &str,
+    only: Option<&str>,
+) -> Option<hydra_core::achievement_watcher::SteamHistory> {
+    let watcher = WATCHER.get()?;
+    let started = Instant::now();
+    while !watcher.has_finished_pre_search() {
+        if started.elapsed() > Duration::from_secs(60) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let result = watcher.sync_steam_history(account_id, only);
+    clear_unlocked_cache();
+    Some(result)
+}
+
 /// Reconciles the achievement memory with the grouped souvenir worker's PUT
 /// (any thread): the answer merged into memory, the pages refreshed.
 pub fn reconcile(response: &Value, generation: Option<u64>) {
@@ -486,6 +507,7 @@ pub fn reconcile(response: &Value, generation: Option<u64>) {
 
 /// Sign-in: forget the last account's merges.
 pub fn on_signed_in() {
+    super::steam_import::session_changed();
     clear_unlocked_cache();
     if let Some(watcher) = WATCHER.get() {
         watcher.reset_session();
@@ -496,6 +518,7 @@ pub fn on_signed_in() {
 
 /// Sign-out: forget what the account merged.
 pub fn on_signed_out() {
+    super::steam_import::session_changed();
     clear_unlocked_cache();
     PRE_SEARCH_PENDING.store(false, Ordering::SeqCst);
     SIGN_IN_UPLOADED.store(false, Ordering::SeqCst);
