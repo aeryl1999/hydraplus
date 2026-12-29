@@ -1332,6 +1332,15 @@ impl Sidebar {
                 flash,
                 cx,
             ))
+            .child(entry(
+                "saves",
+                glyph_el("history", RouteName::Saves),
+                tr("saves.title"),
+                "/saves",
+                RouteName::Saves,
+                0.0,
+                cx,
+            ))
             .when(self.leaderboards, |d| {
                 d.child(
                     entry(
@@ -1482,7 +1491,6 @@ impl Sidebar {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    crate::services::analytics::pressed("sidebar_playable");
                     this.toggle_playable(cx);
                 }),
             )
@@ -1498,7 +1506,6 @@ impl Sidebar {
                 {
                     let this = cx.entity().downgrade();
                     move |_, cx| {
-                        crate::services::analytics::typed("sidebar_playable");
                         let _ = this.update(cx, |this, cx| this.toggle_playable(cx));
                     }
                 },
@@ -1512,7 +1519,6 @@ impl Sidebar {
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
-                        crate::services::analytics::pressed("sidebar_filters");
                         this.toggle_filter_menu(window, cx);
                     }),
                 )
@@ -1524,7 +1530,6 @@ impl Sidebar {
                     {
                         let this = cx.entity().downgrade();
                         move |window, cx| {
-                            crate::services::analytics::typed("sidebar_filters");
                             let _ = this.update(cx, |this, cx| this.toggle_filter_menu(window, cx));
                         }
                     },

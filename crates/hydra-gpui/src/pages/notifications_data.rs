@@ -139,15 +139,6 @@ pub(crate) fn leaderboard_text(n: &Value) -> Option<(String, String, String)> {
             },
             &args,
         );
-        if let Some(cloud) = var(n, "cloudRank").parse::<i64>().ok().filter(|r| *r > 0) {
-            text = format!(
-                "{text} {}",
-                tr_with_s(
-                    "notifications_page.leaderboard_cloud_rank",
-                    &[("rank", cloud.to_string().into())]
-                )
-            );
-        }
         text
     };
     Some((title, description, format!("#{rank}")))
@@ -301,22 +292,6 @@ pub(super) fn api_content(n: &Value, badges: &[Value]) -> (String, String, &'sta
             "ra",
             false,
         ),
-        "CLOUD_GIFT_RECEIVED" => {
-            let months: Option<f64> = var(n, "durationMonths").parse().ok();
-            let title = match months {
-                Some(m) => tc("cloud_gift_received_title", m, &[]),
-                None => tw("cloud_gift_received_title", &[]),
-            };
-            (
-                title,
-                tw(
-                    "cloud_gift_received_description",
-                    &[("displayName", var(n, "buyerDisplayName"))],
-                ),
-                "gift",
-                false,
-            )
-        }
         _ => (tw("notification", &[]), String::new(), "person", false),
     }
 }

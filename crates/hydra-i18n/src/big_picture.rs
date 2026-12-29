@@ -91,7 +91,7 @@ pub(crate) fn add_format_resources(code: &str, strings: &mut HashMap<String, Str
         return;
     };
     for (key, text) in &locale.format {
-        strings.insert(format!("big_picture.{key}"), text.clone());
+        strings.insert(format!("big_picture.{key}"), crate::brand(text));
     }
 }
 

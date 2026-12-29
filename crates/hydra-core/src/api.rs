@@ -138,8 +138,7 @@ impl std::fmt::Display for ApiError {
                 .as_ref()
                 .and_then(|b| Some((b.get("code")?.as_str()?, b.get("message")?.as_str()?)))
             {
-                // The API's code and message, then the status (what the
-                // analytics read for `error_code`)
+                // The API's code and message, then the status
                 Some((code, message)) => {
                     write!(f, "Request failed with {code} {message} (status {status})")
                 }

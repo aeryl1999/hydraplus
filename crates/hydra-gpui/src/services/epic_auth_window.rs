@@ -114,7 +114,6 @@ pub fn open(
         size: (WINDOW_WIDTH, WINDOW_HEIGHT),
         hidden: false,
         overlay: false,
-        screen: Some("window.epic_sign_in"),
         surface: "epic_sign_in",
         // a throwaway profile: the builder asks for incognito
         #[cfg(not(target_os = "linux"))]

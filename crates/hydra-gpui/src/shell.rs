@@ -67,6 +67,7 @@ pub struct Shell {
     achievements: Option<Entity<crate::pages::achievements::AchievementsPage>>,
     recompilation: Option<Entity<crate::pages::recompilation::RecompilationPage>>,
     leaderboards: Option<Entity<crate::pages::leaderboards::LeaderboardsPage>>,
+    saves: Option<Entity<crate::saves::SavesPage>>,
     profile: Option<Entity<crate::pages::profile::ProfilePage>>,
     web_profile: Option<Entity<crate::web_profile::WebProfilePage>>,
     /// The account whose profile and leaderboards were loaded ahead.
@@ -180,7 +181,7 @@ thread_local! {
 /// The window title: "Hydra — <game>" on a game page with its title, else
 /// "Hydra". Set only when it changes.
 pub fn set_window_title(game: Option<&str>, window: &mut Window) {
-    let base = "Hydra";
+    let base = "Hydra+";
     let title = match game.filter(|g| !g.is_empty()) {
         Some(game) => format!("{base} — {game}"),
         None => base.to_string(),
@@ -559,6 +560,7 @@ impl Shell {
             achievements: None,
             recompilation: None,
             leaderboards: None,
+            saves: None,
             profile: None,
             web_profile: None,
             warmed_user: None,
@@ -613,6 +615,9 @@ impl Shell {
         crate::services::epic_artwork_queue::schedule(&groups);
         self.page
             .update(cx, |p, cx| p.set_library(groups, loaded.library_len, cx));
+        if let Some(saves) = &self.saves {
+            saves.update(cx, |p, cx| p.set_library(cx));
+        }
         // the record may have changed (executable chosen, game added or removed)
         crate::cloud_save::page::refresh_game();
         // a library batch finished: the emulation cards and the recompilation
@@ -833,6 +838,9 @@ impl Shell {
         {
             catalogue.update(cx, |c, _| c.release(window));
         }
+        if route == RouteName::Library {
+            self.page.update(cx, |p, _| p.follow_stored());
+        }
         if route != RouteName::Library {
             self.page.update(cx, |p, _| p.release_images(window));
         } else {
@@ -952,6 +960,34 @@ impl Shell {
                 .to_string();
             let params = crate::web_profile::native_query(&location);
             page.update(cx, |p, cx| p.open(&user_id, &params, cx));
+        }
+        if route != RouteName::Saves
+            && let Some(page) = &self.saves
+        {
+            page.update(cx, |p, cx| p.close(window, cx));
+        }
+        if route == RouteName::Saves {
+            let page = match &self.saves {
+                Some(page) => page.clone(),
+                None => {
+                    let (shared, loader, args) =
+                        (self.shared.clone(), self.loader.clone(), self.args.clone());
+                    let page =
+                        cx.new(|cx| crate::saves::SavesPage::new(shared, loader, args, window, cx));
+                    cx.subscribe_in(
+                        &page,
+                        window,
+                        |this: &mut Shell, _, ev: &NavEvent, window, cx| {
+                            this.on_nav(ev.clone(), window, cx)
+                        },
+                    )
+                    .detach();
+                    self.saves = Some(page.clone());
+                    page
+                }
+            };
+            let location = location.clone();
+            page.update(cx, |p, cx| p.open(&location, cx));
         }
         if route != RouteName::Leaderboards
             && let Some(page) = &self.leaderboards
@@ -1132,9 +1168,8 @@ impl Shell {
         let path = self.location().to_path();
         // Hydra Support tells the team which screen the user writes from
         crate::services::support::set_screen(&path);
-        self.title_bar.update(cx, |t, cx| {
-            t.set_nav(can_back, can_forward, on_library, path, cx)
-        });
+        self.title_bar
+            .update(cx, |t, cx| t.set_nav(can_back, can_forward, on_library, cx));
         // the search field follows the library query, else the catalogue's
         // title (every other page shows it too: an empty field there was
         // applied as the title and reset the catalogue on the way back)
@@ -1152,33 +1187,9 @@ impl Shell {
             _ => ("other", catalogue_title()),
         };
         crate::search::set_route(search_route, search_text, cx);
-        self.track_screen(&location, window, cx);
         self.sidebar
             .update(cx, |s, cx| s.set_active(route, active, cx));
         cx.notify();
-    }
-
-    /// Analytics' screen of `location`. Two games (or profiles, or lists of
-    /// achievements) are two views.
-    fn track_screen(&self, location: &Location, window: &Window, cx: &gpui::App) {
-        let route = location.route();
-        let screen = match &self.settings {
-            Some(page) if route == RouteName::Settings => {
-                crate::analytics_names::settings_screen(page.read(cx).category())
-            }
-            _ => crate::analytics_names::route(route),
-        };
-        let path;
-        let view = match route {
-            RouteName::Game | RouteName::Recompilation => location.pathname.as_str(),
-            RouteName::Profile => location.segments().first().copied().unwrap_or_default(),
-            RouteName::Achievements => {
-                path = location.to_path();
-                path.as_str()
-            }
-            _ => "",
-        };
-        crate::services::analytics::show(window.window_handle().window_id(), screen, view);
     }
 
     /// The library row a game page belongs to, concealed games included
@@ -1347,6 +1358,9 @@ impl Render for Shell {
             (RouteName::Profile, _) if self.profile.is_some() => {
                 self.profile.clone().unwrap().into_any_element()
             }
+            (RouteName::Saves, _) if self.saves.is_some() => {
+                self.saves.clone().unwrap().into_any_element()
+            }
             (RouteName::Leaderboards, _) if self.leaderboards.is_some() => {
                 self.leaderboards.clone().unwrap().into_any_element()
             }
@@ -1434,14 +1448,12 @@ impl Render for Shell {
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _, window, cx| {
-                    crate::services::analytics::pressed("nav_back");
                     this.on_nav(NavEvent::Back, window, cx);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| {
-                    crate::services::analytics::pressed("nav_forward");
                     this.on_nav(NavEvent::Forward, window, cx);
                 }),
             )
@@ -1587,19 +1599,15 @@ impl Render for Shell {
                     crate::overlay::window_layer(window, crate::overlay::priority::MODAL, modal)
                 }),
             )
-            .children(crate::hydra_cloud::entity(cx).map(|modal| {
-                crate::overlay::window_layer(window, crate::overlay::priority::TOP_MODAL, modal)
-            }))
-            // the cloud gift notification
-            .children(crate::cloud_gift::entity(cx).map(|gift| {
-                crate::overlay::window_layer(window, crate::overlay::priority::GIFT, gift)
-            }))
             .children(crate::cloud_save::entity(cx).map(|layers| {
                 crate::overlay::window_layer(window, crate::overlay::priority::CLOUD_SAVE, layers)
             }))
             .children(self.context_game_options.clone())
             .children(crate::library_modals::entity(cx).map(|modals| {
                 crate::overlay::window_layer(window, crate::overlay::priority::MODAL, modals)
+            }))
+            .children(crate::saves::entity(cx).map(|questions| {
+                crate::overlay::window_layer(window, crate::overlay::priority::MODAL, questions)
             }))
             .children(crate::components::prompt::entity(cx).map(|prompts| {
                 crate::overlay::window_layer(window, crate::overlay::priority::MODAL, prompts)
@@ -1614,13 +1622,6 @@ impl Render for Shell {
                         crate::overlay::window_layer(window, crate::overlay::priority::MODAL, scan)
                     }),
             )
-            .children(crate::update_callout::entity(cx).map(|callout| {
-                crate::overlay::window_layer(
-                    window,
-                    crate::overlay::priority::UPDATE_CALLOUT,
-                    callout,
-                )
-            }))
             .children(crate::components::dropdown::entity(cx).map(|menus| {
                 crate::overlay::window_layer(window, crate::overlay::priority::MENU, menus)
             }))

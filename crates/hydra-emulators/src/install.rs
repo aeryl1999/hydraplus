@@ -26,6 +26,8 @@ pub struct InstallOption {
     pub channel: Option<&'static str>,
     pub download_url: Option<String>,
     pub file_name: Option<String>,
+    /// The SHA-256 GitHub publishes for the asset.
+    pub sha256: Option<String>,
     pub version: Option<String>,
     pub html_url: Option<String>,
     pub link_url: Option<String>,
@@ -47,6 +49,7 @@ impl InstallOption {
             channel: None,
             download_url: None,
             file_name: None,
+            sha256: None,
             version: None,
             html_url: None,
             link_url: Some(url.into()),
@@ -413,6 +416,26 @@ fn download_file_name(option: &InstallOption, url: &str, fallback: &str) -> Stri
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// The download is the file GitHub published. Dolphin, RetroArch and GitHub's
+/// oldest assets have no digest: those rely on HTTPS alone.
+fn check_download(option: &InstallOption, file: &Path) -> Result<(), &'static str> {
+    let Some(expected) = option.sha256.as_deref() else {
+        log::info!("{}: no published digest to check", option.id);
+        return Ok(());
+    };
+    match crate::recompilation::sha256_file(file) {
+        Ok(actual) if actual == expected => Ok(()),
+        Ok(actual) => {
+            log::error!("{}: SHA-256 {actual}, {expected} published", option.id);
+            Err("install_failed")
+        }
+        Err(error) => {
+            log::error!("{}: the download can't be read: {error}", option.id);
+            Err("install_failed")
+        }
+    }
+}
+
 /// The SDL core downloaded and extracted into the launcher's `core`
 /// folder, then the version record (the core release's version). The
 /// launcher can't run games without a core.
@@ -445,6 +468,7 @@ fn install_shadps4_core(
             }
         })
         .map_err(|_| "install_failed")?;
+        check_download(&option, &archive)?;
         on_progress(InstallProgress {
             phase: "extracting",
             ..Default::default()
@@ -540,6 +564,7 @@ fn resolve_github(client: &reqwest::blocking::Client, entry: &GithubEntry) -> In
             channel: entry.label,
             download_url: None,
             file_name: None,
+            sha256: None,
             version: tag,
             html_url: html.clone(),
             link_url: html,
@@ -552,6 +577,8 @@ fn resolve_github(client: &reqwest::blocking::Client, entry: &GithubEntry) -> In
             channel: entry.label,
             download_url: text(asset, "browser_download_url"),
             file_name: text(asset, "name"),
+            sha256: text(asset, "digest")
+                .and_then(|digest| digest.strip_prefix("sha256:").map(str::to_lowercase)),
             version: tag,
             html_url: html,
             link_url: None,
@@ -599,6 +626,7 @@ fn dolphin_option(version: &str, os: Os, arm: bool) -> Option<InstallOption> {
         channel: Some("release"),
         download_url: Some(format!("{root}/{file_name}")),
         file_name: Some(file_name),
+        sha256: None,
         version: Some(version.into()),
         html_url: Some(page),
         link_url: None,
@@ -819,6 +847,7 @@ pub fn install(
             }
         })
         .map_err(|_| "install_failed")?;
+        check_download(option, &dest)?;
         match option.kind {
             "windows-installer" => {
                 on_progress(InstallProgress {
@@ -916,5 +945,51 @@ pub fn percent(loaded: u64, total: Option<u64>) -> u32 {
     match total {
         Some(total) if total > 0 => ((loaded as f64 / total as f64) * 100.0).floor() as u32,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_download_must_match_its_published_digest() {
+        let file = std::env::temp_dir().join(format!("hydra-digest-{}", std::process::id()));
+        fs::write(&file, "abc").unwrap();
+        let mut option = InstallOption::link("id", "rpcs3", "release_page", "https://x");
+        assert!(check_download(&option, &file).is_ok(), "no digest");
+        option.sha256 =
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into());
+        assert!(check_download(&option, &file).is_ok());
+        fs::write(&file, "abd").unwrap();
+        assert!(check_download(&option, &file).is_err());
+        fs::remove_file(&file).unwrap();
+        assert!(check_download(&option, &file).is_err(), "missing");
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+    use sha2::{Digest, Sha256};
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// A download installs only if it is the published file.
+        #[test]
+        fn only_the_published_bytes_pass(
+            published in prop::collection::vec(any::<u8>(), 0..300),
+            got in prop::collection::vec(any::<u8>(), 0..300),
+            same in any::<bool>(),
+        ) {
+            let got = if same { published.clone() } else { got };
+            let file = std::env::temp_dir().join(format!("hydra-digest-prop-{}", std::process::id()));
+            fs::write(&file, &got).unwrap();
+            let mut option = InstallOption::link("id", "rpcs3", "release_page", "https://x");
+            option.sha256 = Some(format!("{:x}", Sha256::digest(&published)));
+            prop_assert_eq!(check_download(&option, &file).is_ok(), got == published);
+        }
     }
 }

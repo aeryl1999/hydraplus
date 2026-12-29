@@ -19,7 +19,6 @@ pub fn pref_bool(p: &Map<String, Value>, key: &str) -> bool {
             | "autoplayGameTrailers"
             | "enableNewDownloadOptionsBadges"
             | "showInstantGamingPrices"
-            | "usageAnalytics"
             | "enableGogAchievements"
             | "enableSteamAchievements"
     ) || (key == "enableAchievementSouvenirs" && !cfg!(target_os = "linux"));

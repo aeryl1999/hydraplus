@@ -22,6 +22,7 @@ const GLOBAL_SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 /// The one shortcut's id.
 pub const SHORTCUT_ID: &str = "screenshot";
 pub const OVERLAY_SHORTCUT_ID: &str = "overlay-toggle";
+pub const SNAPSHOT_SHORTCUT_ID: &str = "save-snapshot";
 
 /// A bound shortcut; dropping it unbinds it.
 pub struct ShortcutBinding {

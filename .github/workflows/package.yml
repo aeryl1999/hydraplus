@@ -1,0 +1,79 @@
+name: Package
+
+# The AppImage, the deb, the Arch package and the Flatpak. Run by hand it
+# publishes a beta (a prerelease); a pushed hydraplus-<VERSION>[-<n>] tag publishes a release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["hydraplus-*"]
+
+concurrency:
+  group: package-${{ github.ref }}
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Name the build
+        run: |
+          version=$(tr -d '[:space:]' < HYDRAPLUS_VERSION)
+          base=$(tr -d '[:space:]' < VERSION)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if ! [[ "$GITHUB_REF_NAME" =~ ^hydraplus-"$version"(-[0-9]+)?$ ]]; then
+              echo "::error::a release tag is hydraplus-$version or hydraplus-$version-<n>, not $GITHUB_REF_NAME"
+              exit 1
+            fi
+            label=${GITHUB_REF_NAME#hydraplus-}
+            title="Hydra+ $label (based on Hydra $base)"
+          else
+            label="$version-beta.$GITHUB_RUN_NUMBER"
+            title="Hydra+ $version beta $GITHUB_RUN_NUMBER (based on Hydra $base)"
+            # betas are quicker to build, and slightly larger
+            echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
+          fi
+          echo "LABEL=$label" >> "$GITHUB_ENV"
+          echo "TITLE=$title" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/container
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - run: cp .env.example .env
+      - name: Build the Windows helpers
+        run: |
+          in-container bash tools/package/build-epic-prerequisite-runner.sh
+          in-container bash tools/package/build-wine-helpers.sh
+      - name: Build and package
+        run: in-container bash tools/package/package-linux.sh --out dist --label "$LABEL" --revision "$GITHUB_RUN_NUMBER"
+      - name: Arch package
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/dist:/pkg" -w /pkg \
+            archlinux:base-devel makepkg -fcd
+      - name: Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          bash tools/package/package-flatpak.sh dist/hydraplus-"$LABEL"-amd64.deb
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          files=(hydraplus-"$LABEL"-x86_64.AppImage hydraplus-"$LABEL"-x86_64.flatpak
+            hydraplus-"$LABEL"-amd64.deb hydraplus-*.pkg.tar.zst)
+          sha256sum "${files[@]}" | tee SHA256SUMS
+          options=(--verify-tag)
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            options=(--prerelease --target "$GITHUB_SHA")
+          fi
+          gh release create "hydraplus-$LABEL" --title "$TITLE" --generate-notes "${options[@]}" \
+            "${files[@]}" SHA256SUMS

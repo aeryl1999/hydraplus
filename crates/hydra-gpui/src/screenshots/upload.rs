@@ -241,7 +241,6 @@ pub fn enqueue(
         true
     });
     progress(client_id, state::QUEUED, Some(0.0));
-    service.record("review", "upload", None);
     notifier::refresh(service);
     trigger();
     updated.ok_or_else(|| "screenshot_missing".to_string())
@@ -648,7 +647,6 @@ fn process(service: &Service, screenshot: LocalScreenshot, _owner: &str) {
                     .cloned()
                     .unwrap_or(Value::Null),
             );
-            service.record("upload", "uploaded", Some(&quality));
         }
         Err(error) => handle_failure(service, &client_id, &quality, attempt, error, &abort),
     }
@@ -831,7 +829,6 @@ fn handle_failure(
         log::warn!("Screenshot file was missing at upload time ({client_id})");
         // a missing file: the record goes
         if super::removal::remove_if_missing(service, client_id) {
-            service.record("upload", "failed", Some(&failure.code));
             return;
         }
     }
@@ -841,7 +838,6 @@ fn handle_failure(
     if failure.action == Action::AlreadyUploaded {
         if let Some((id, status, reason)) = retry::already_uploaded(&error) {
             mark_uploaded(service, client_id, &id, status, reason);
-            service.record("upload", "uploaded", Some("already_uploaded"));
             return;
         }
     }
@@ -876,5 +872,4 @@ fn mark_failed(service: &Service, client_id: &str, failure: &Failure, expected: 
         return;
     }
     progress(client_id, state::FAILED, None);
-    service.record("upload", "failed", Some(&failure.code));
 }

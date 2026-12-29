@@ -454,7 +454,6 @@ pub fn show(
     selected_collection: Option<String>,
     cx: &mut App,
 ) {
-    super::analytics::pressed("game_menu");
     let game = &group.game;
     let open = Open {
         favorite: game.flag("favorite"),

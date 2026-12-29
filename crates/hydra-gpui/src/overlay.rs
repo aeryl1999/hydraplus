@@ -9,11 +9,6 @@ use gpui::{
 
 /// Draw order of the window-level layers (higher on top).
 pub mod priority {
-    /// The update callout under the title bar's update indicator: under
-    /// every modal.
-    pub const UPDATE_CALLOUT: usize = 8;
-    /// The cloud gift notification: under the other modals.
-    pub const GIFT: usize = 9;
     pub const MODAL: usize = 10;
     /// The game page's hosts, bottom to top:
     /// options (MODAL), the emulation saves' modals, playtime, the

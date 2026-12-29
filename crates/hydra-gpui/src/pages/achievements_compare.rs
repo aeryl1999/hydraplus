@@ -262,11 +262,9 @@ impl AchievementsPage {
         self.comparing && self.compared.is_some()
     }
 
-    /// Turns the comparison on or off; non-subscribers get the Hydra Cloud
-    /// modal instead.
+    /// Turns the comparison on or off; only subscribers can turn it on.
     pub(super) fn toggle_compare(&mut self, subscriber: bool, cx: &mut Context<Self>) {
         if !self.comparing && !subscriber {
-            crate::hydra_cloud::show("achievements");
             return;
         }
         self.comparing = !self.comparing;

@@ -1706,7 +1706,7 @@ impl RecompilationPage {
                     .disabled(page_url.is_none())
                     .on_click(move |_, _, _| {
                         if let Some(url) = &page_url {
-                            crate::services::checkout::open_external(url);
+                            crate::services::external::open_external(url);
                         }
                     }),
             )

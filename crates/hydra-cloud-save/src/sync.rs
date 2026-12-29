@@ -5,8 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-use hydra_analytics::{CloudSaveAction, CloudSaveTrigger, ErrorCode, Outcome};
-
 use crate::analyze::{self, Analysis, AnalyzeOptions};
 use crate::anchors;
 use crate::context::{self, GameContext};
@@ -25,53 +23,12 @@ use crate::restore::{self, RestoreStage};
 use crate::snapshot::{aggregate_hash, LocalSnapshot};
 use crate::upload::{self, CreateOptions, ProgressFn};
 
-/// Analytics' `cloud_save`: the outcome, what started the sync and, when it
-/// didn't succeed, the error's code (never its text).
-fn track<T>(trigger: SyncTrigger, action: CloudSaveAction, outcome: &Result<T>) {
-    let (result, error) = match outcome {
-        Ok(_) => (Outcome::Ok, None),
-        Err(error) if is_cancellation(error) => (Outcome::Cancelled, analytics_code(error)),
-        Err(error) => (Outcome::Failed, analytics_code(error)),
-    };
-    hydra_analytics::track(hydra_analytics::Event::CloudSave {
-        action,
-        result,
-        trigger: match trigger {
-            SyncTrigger::Manual => CloudSaveTrigger::Manual,
-            SyncTrigger::EnvironmentChanged => CloudSaveTrigger::EnvironmentChanged,
-            SyncTrigger::GamePageOpen => CloudSaveTrigger::GamePageOpen,
-            SyncTrigger::CustomPathRebind => CloudSaveTrigger::CustomPathRebind,
-            SyncTrigger::PreLaunch => CloudSaveTrigger::PreLaunch,
-            SyncTrigger::PostExit => CloudSaveTrigger::PostExit,
-        },
-        error,
-    });
-}
-
 /// The errors that stop a sync on purpose (automatic syncs count them as
 /// cancelled): the game started, its executable changed or went away.
 pub fn is_cancellation(error: &Error) -> bool {
     error.is("cloud_save_environment_changed_during_sync")
         || error.is("cloud_save_executable_missing")
         || error.is("cloud_save_game_running")
-}
-
-/// The error's code for analytics: Hydra's `cloud_save_*` code, the API's or
-/// the storage's HTTP status, no answer at all, or a code in its text.
-fn analytics_code(error: &Error) -> Option<ErrorCode> {
-    error
-        .code()
-        .filter(|code| code.starts_with("cloud_save_"))
-        .and_then(|code| ErrorCode::of_text(&code))
-        .or_else(|| error.status.and_then(ErrorCode::http))
-        .or_else(|| error.transport.then(ErrorCode::network))
-        .or_else(|| ErrorCode::of_text(&error.message))
-        .or_else(|| {
-            error
-                .message
-                .starts_with(restore::FILES_FAILED)
-                .then(|| ErrorCode::named("cloud_save_restore_files_failed"))
-        })
 }
 
 pub type SyncProgressFn = Arc<dyn Fn(SyncProgress) + Send + Sync>;
@@ -608,7 +565,6 @@ impl Run<'_> {
             &options,
             Some(&check),
         );
-        track(self.trigger, CloudSaveAction::Upload, &uploaded);
         uploaded
     }
 
@@ -643,7 +599,6 @@ impl Run<'_> {
             carried,
             Some(&check),
         );
-        track(self.trigger, CloudSaveAction::Restore, &restored);
         restored
     }
 

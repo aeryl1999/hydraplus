@@ -1,0 +1,36 @@
+name: Build container
+description: >-
+  Pulls the image of packaging/container/Containerfile, or builds and keeps it
+  when its files changed, and puts `in-container <command>` on the PATH: it
+  runs a command in the image, in the repository.
+inputs:
+  token:
+    description: A token that may write packages
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Get the image
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        KEY: ${{ hashFiles('packaging/container/Containerfile', 'rust-toolchain.toml', 'tools/package/build-ffmpeg-linux.sh') }}
+      run: |
+        image="ghcr.io/${GITHUB_REPOSITORY,,}/builder:${KEY:0:16}"
+        echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        if ! docker pull -q "$image"; then
+          docker build -t "$image" -f packaging/container/Containerfile .
+          docker push -q "$image"
+        fi
+        docker logout ghcr.io
+        mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/cargo/registry" "$RUNNER_TEMP/cargo/git"
+        cat > "$RUNNER_TEMP/bin/in-container" <<SCRIPT
+        #!/bin/sh
+        exec docker run --rm --init -u "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/src" -w /src \\
+          -v "$RUNNER_TEMP/cargo/registry:/opt/cargo/registry" -v "$RUNNER_TEMP/cargo/git:/opt/cargo/git" \\
+          -e CI -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_RELEASE_LTO \\
+          "$image" "\$@"
+        SCRIPT
+        chmod +x "$RUNNER_TEMP/bin/in-container"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        df -h / | tail -1

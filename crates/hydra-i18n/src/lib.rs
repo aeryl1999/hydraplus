@@ -81,6 +81,37 @@ fn table(code: &str) -> Option<&'static Table> {
     }))
 }
 
+/// The app's name in Hydra's strings: "Hydra" reads "Hydra+". Done here, not
+/// in the translation files, so they stay the same as upstream's.
+fn brand(text: &str) -> String {
+    text.replace("Hydra+", "Hydra").replace("Hydra", "Hydra+")
+}
+
+/// Strings about the Hydra team, its partner or its accounts: "Hydra+" would
+/// make them untrue.
+const ABOUT_HYDRA: [&str; 12] = [
+    "game_details.instant_gaming_partner",
+    "settings.show_instant_gaming_prices_hint",
+    "chat_window.official_account",
+    "chat_window.official_subtitle",
+    "chat_window.official_read_only",
+    "chat_window.official_empty_description",
+    "friends_window.official_name",
+    "app.auth_window_failed",
+    "game_details.download_error_hoster_unlock_login_required",
+    "settings.epic_error_account_in_use",
+    "settings.epic_error_api",
+    "settings.steam_account_already_linked",
+];
+
+fn brand_key(key: &str, text: &str) -> String {
+    if ABOUT_HYDRA.contains(&key) {
+        text.to_string()
+    } else {
+        brand(text)
+    }
+}
+
 fn parse(json: &str) -> Table {
     let mut strings = HashMap::new();
     let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
@@ -88,7 +119,7 @@ fn parse(json: &str) -> Table {
         for (ns, keys) in namespaces {
             // Top-level strings such as "language_name"
             if let Some(text) = keys.as_str() {
-                strings.insert(ns.clone(), text.to_string());
+                strings.insert(ns.clone(), brand(text));
                 continue;
             }
             let Some(keys) = keys.as_object() else {
@@ -96,7 +127,9 @@ fn parse(json: &str) -> Table {
             };
             for (key, text) in keys {
                 if let Some(text) = text.as_str() {
-                    strings.insert(format!("{ns}.{key}"), text.to_string());
+                    let key = format!("{ns}.{key}");
+                    let text = brand_key(&key, text);
+                    strings.insert(key, text);
                 }
             }
         }
@@ -268,7 +301,15 @@ impl I18n {
     /// ([`big_picture::translate_exact`]): a literal the page renders, in
     /// any language, becomes this language's text.
     pub fn exact(&self, text: &str) -> String {
-        big_picture::translate_exact(self.resolved_language(), text)
+        if !text.contains("Hydra") {
+            return big_picture::translate_exact(self.resolved_language(), text);
+        }
+        // the table's keys and texts have Hydra's own name
+        let source = text.replace("Hydra+", "Hydra");
+        brand(&big_picture::translate_exact(
+            self.resolved_language(),
+            &source,
+        ))
     }
 
     /// `Intl.NumberFormat(language).format(value)`.
@@ -528,4 +569,57 @@ pub fn spans_to_markdown(spans: &[Span]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::brand;
+
+    #[test]
+    fn hydra_reads_hydra_plus_once() {
+        assert_eq!(brand("Open Hydra"), "Open Hydra+");
+        assert_eq!(brand(&brand("Open Hydra")), "Open Hydra+");
+        assert_eq!(brand("hydralauncher.gg"), "hydralauncher.gg");
+    }
+
+    #[test]
+    fn strings_about_the_hydra_team_keep_its_name() {
+        let json = r#"{"chat_window":{"official_subtitle":"From the Hydra team","x":"Hydra"}}"#;
+        let table = super::parse(json);
+        assert_eq!(
+            table.strings["chat_window.official_subtitle"],
+            "From the Hydra team"
+        );
+        assert_eq!(table.strings["chat_window.x"], "Hydra+");
+        for key in [
+            "friends_window.official_name",
+            "chat_window.official_read_only",
+            "chat_window.official_empty_description",
+        ] {
+            let text = &super::table("en").unwrap().strings[key];
+            assert!(text.contains("Hydra") && !text.contains("Hydra+"), "{key}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// F-003: strings about the Hydra team keep its name; the rest say
+        /// Hydra+, once.
+        #[test]
+        fn the_team_keeps_its_name(
+            words in prop::collection::vec(prop_oneof![Just("Hydra"), Just("Hydra+"), Just("x"), Just("+")], 0..8),
+            about in 0..ABOUT_HYDRA.len(),
+        ) {
+            let text = words.join(" ");
+            prop_assert_eq!(brand_key(ABOUT_HYDRA[about], &text), text.clone());
+            let branded = brand_key("other.key", &text);
+            prop_assert_eq!(brand(&branded), branded.clone());
+            prop_assert!(!branded.replace("Hydra+", "").contains("Hydra"));
+        }
+    }
 }

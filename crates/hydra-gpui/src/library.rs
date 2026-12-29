@@ -39,6 +39,8 @@ use crate::sidebar::scrollbar;
 use crate::theme::{self, Tween, black, ease, hex, white};
 
 mod custom_order;
+mod saves_grid;
+pub(crate) use saves_grid::{SaveData, Stat};
 mod drag;
 mod menu_keys;
 mod order_saves;
@@ -100,7 +102,7 @@ struct Grid {
 
 /// The columns for a width, at the breakpoints 3000, 2600, 2000, 1300 and
 /// 900.
-fn columns_for(view: ViewMode, width: f32) -> usize {
+pub(crate) fn columns_for(view: ViewMode, width: f32) -> usize {
     match view {
         ViewMode::Large => {
             if width >= 900.0 {
@@ -151,6 +153,8 @@ const SWITCH_ROW_PADDING_Y: f32 = 6.0;
 const SWITCH_LABEL_LINE_HEIGHT: f32 = 16.0;
 
 pub struct LibraryPage {
+    /// Set on the copy of this page that is the Saves grid.
+    saves: Option<saves_grid::SavesMode>,
     shared: Rc<Shared>,
     args: Rc<Args>,
     groups: Vec<Rc<Presentation>>,
@@ -307,6 +311,7 @@ impl LibraryPage {
             })
         });
         LibraryPage {
+            saves: None,
             shared,
             auto: args.auto_scroll.then(|| AutoScroll {
                 start: None,
@@ -463,6 +468,11 @@ impl LibraryPage {
             || (signed_in && !self.hidden.is_empty())
             || (hidden_selected && signed_in);
         let no_filtered = self.shown.is_empty();
+        if let Some(saves) = &self.saves
+            && saves.data.stats.is_empty()
+        {
+            return if saves.loaded { "saves" } else { "" };
+        }
         // still loading, or empty while the account syncs
         let loading =
             self.loading || (crate::services::library_sync::is_syncing() && self.groups.is_empty());
@@ -627,6 +637,10 @@ impl LibraryPage {
             &self.groups
         };
         let base = base.to_vec();
+        let mut base = base;
+        if let Some(saves) = &self.saves {
+            base.retain(|g| saves.keep(g));
+        }
         // the custom order (the drag's while one runs), or the chosen sort
         self.ordered = if self.custom_sort() {
             self.update_order_state();
@@ -635,7 +649,6 @@ impl LibraryPage {
                 None => custom_order::sort_groups(base, &self.saved_order()),
             }
         } else {
-            let mut base = base;
             base.sort_by(|a, b| {
                 hydra_core::library::compare_presentations(a, b, self.filters.sort_by)
             });
@@ -718,7 +731,11 @@ impl LibraryPage {
         let header_h = 40.0 * self.header.value(now);
         let margin = -24.0 * (1.0 - self.header.value(now));
         let scroll_x = 20.0;
-        let scroll_y = pad_top + header_h + 24.0 + margin - 4.0;
+        let storage = self
+            .saves
+            .as_ref()
+            .map_or(0.0, |_| saves_grid::STORAGE_ROOM);
+        let scroll_y = pad_top + header_h + 24.0 + margin - 4.0 + storage;
         // the toolbar, the empty state and the games scroll keep the
         // container's 9px gutter (`.container__content`'s scrollbar-gutter:
         // stable): the scroll is the section's content width (`width: 100%`)
@@ -1264,14 +1281,12 @@ impl LibraryPage {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
-                crate::services::analytics::pressed("library_filters");
                 this.toggle_menu(Menu::Filters, window, cx);
             }),
         )
         // the keyboard presses it with Enter / Space (Tab reaches it)
         .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
             if ev.is_keyboard() {
-                crate::services::analytics::typed("library_filters");
                 this.toggle_menu(Menu::Filters, window, cx);
             }
         }));
@@ -1298,14 +1313,12 @@ impl LibraryPage {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
-                crate::services::analytics::pressed("library_display");
                 this.toggle_menu(Menu::Display, window, cx);
             }),
         )
         // the keyboard presses it with Enter / Space (Tab reaches it)
         .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
             if ev.is_keyboard() {
-                crate::services::analytics::typed("library_display");
                 this.toggle_menu(Menu::Display, window, cx);
             }
         }));
@@ -1346,7 +1359,8 @@ impl LibraryPage {
             crate::components::tooltip::Place::Bottom,
         );
         let scan_fg = crate::custom_theme::apply::text_color(action_slot).unwrap_or(hex(0x000000));
-        let scanning = crate::library_modals::is_scanning(cx);
+        let saves = self.saves.as_ref().map(|s| s.scanning);
+        let scanning = saves.unwrap_or_else(|| crate::library_modals::is_scanning(cx));
         if scanning {
             self.needs_frame = true;
         }
@@ -1371,7 +1385,11 @@ impl LibraryPage {
             .flex()
             .items_center()
             .gap(px(8.))
-            .on_click(|_, _, cx| crate::library_modals::open_scan(cx))
+            .on_click(cx.listener(|this, _, _, cx| match &this.saves {
+                None => crate::library_modals::open_scan(cx),
+                Some(saves) if !saves.scanning => this.scan_saves(cx),
+                Some(_) => {}
+            }))
             .child(
                 svg()
                     .path(icon("sync"))
@@ -1385,12 +1403,18 @@ impl LibraryPage {
                     .text_color(scan_fg)
                     .map(|d| crate::custom_theme::apply::text(d, action_slot))
                     .whitespace_nowrap()
-                    .child(tr("header.scan_games")),
+                    .child(tr(if saves.is_some() {
+                        "saves.scan"
+                    } else {
+                        "header.scan_games"
+                    })),
             );
 
         // where scanning works (Windows, Linux), Scan games is the main action
         // and Add game an icon; elsewhere Add game is the primary button
-        let actions: Vec<gpui::AnyElement> = if SCAN_SUPPORTED {
+        let actions: Vec<gpui::AnyElement> = if saves.is_some() {
+            vec![scan.into_any_element()]
+        } else if SCAN_SUPPORTED {
             vec![add.into_any_element(), scan.into_any_element()]
         } else {
             let fg = crate::custom_theme::apply::text_color(action_slot).unwrap_or(hex(0x000000));
@@ -1430,7 +1454,9 @@ impl LibraryPage {
             ]
         };
         // the category switch, Filters and Sort show with games or when signed in
-        let show_controls = !self.groups.is_empty() || crate::app::session(cx).read(cx).signed_in;
+        let show_controls = saves.is_some()
+            || !self.groups.is_empty()
+            || crate::app::session(cx).read(cx).signed_in;
         // div.library__toolbar
         div()
             .w_full()
@@ -1848,6 +1874,20 @@ impl Render for LibraryPage {
             }
         });
 
+        // nothing to measure without snapshots
+        let stored = self.saves.as_ref().filter(|s| !s.data.stats.is_empty());
+        let storage = stored.map(|saves| {
+            let header_h = 40.0 * header_t;
+            div()
+                .absolute()
+                .left(px(24.))
+                .top(px(self.pad_top.value(now) + header_h
+                    - 24.0 * (1.0 - header_t)
+                    + 16.0))
+                .w(px(grid.inner_w + 24.0 - 48.0))
+                .child(saves.storage())
+        });
+
         // ---- the scroll shadow
         self.scroll_shadow.set(
             if offset > 0.0 && self.header_hidden {
@@ -1997,6 +2037,7 @@ impl Render for LibraryPage {
                 ),
                 "hidden-loading" => ("", "library.loading", ""),
                 "hidden-failed" => ("", "library.hidden_games_load_failed", ""),
+                "saves" => ("search-24", "saves.title", "saves.page_empty"),
                 _ => (
                     "search-24",
                     "library.no_results",
@@ -2004,7 +2045,14 @@ impl Render for LibraryPage {
                 ),
             };
             let title = self.shared.tr(title);
-            let description = if description.is_empty() {
+            let problem = self
+                .saves
+                .as_ref()
+                .and_then(|s| s.data.problem.as_ref())
+                .map(crate::saves::message);
+            let description = if let Some(problem) = problem.filter(|_| kind == "saves") {
+                problem
+            } else if description.is_empty() {
                 SharedString::default()
             } else {
                 self.shared.tr(description)
@@ -2079,7 +2127,7 @@ impl Render for LibraryPage {
         let menu = self.display_menu(now, cx).map(|m| m.into_any_element());
         let filters_menu = self.filters_menu(now, window, cx);
         self.classics_onboarding
-            .trigger(self.filters.category == Category::Classics);
+            .trigger(self.saves.is_none() && self.filters.category == Category::Classics);
         let classics_onboarding =
             self.classics_onboarding
                 .render("library-classics-onboarding", window, cx, |page| {
@@ -2235,14 +2283,8 @@ impl Render for LibraryPage {
                     let grid = this.grid(window, now);
                     let offset = this.scroll.offset(now);
                     let under = this.card_at(&grid, offset, ev.position);
-                    // the game page of the card's catalogue game
                     if let Some(group) = under.and_then(|i| this.shown.get(i)) {
-                        let route = crate::nav::GameRoute {
-                            shop: group.catalogue_shop.clone(),
-                            object_id: group.catalogue_object_id.clone(),
-                            title: group.game.title().to_string(),
-                        };
-                        cx.emit(crate::nav::NavEvent::game(route));
+                        cx.emit(this.card_event(group));
                     }
                 }),
             )
@@ -2265,6 +2307,7 @@ impl Render for LibraryPage {
             )
             .children(drag_listeners)
             .children(header)
+            .children(storage)
             .children(empty)
             .child(
                 div()
@@ -2332,14 +2375,10 @@ impl LibraryPage {
         // Enter / Space open the game (the pointer goes through the page's
         // own hit test)
         let open_by_key = {
-            let route = crate::nav::GameRoute {
-                shop: group.catalogue_shop.clone(),
-                object_id: group.catalogue_object_id.clone(),
-                title: group.game.title().to_string(),
-            };
+            let event = self.card_event(&group);
             cx.listener(move |_, ev: &gpui::ClickEvent, _, cx| {
                 if ev.is_keyboard() {
-                    cx.emit(crate::nav::NavEvent::game(route.clone()));
+                    cx.emit(event.clone());
                 }
             })
         };
@@ -2358,7 +2397,11 @@ impl LibraryPage {
         } else {
             None
         };
-        let info = &self.infos[index];
+        let mut info = self.infos[index].clone();
+        if self.saves.is_some() {
+            saves_grid::SavesMode::plain(&mut info);
+        }
+        let info = &info;
         let (s, sheen_t) = if fx.hover {
             self.hovers
                 .get(&info.id)
@@ -2460,6 +2503,10 @@ impl LibraryPage {
                 },
             )
         };
+        let element = match &self.saves {
+            Some(saves) => saves.labels(element, &group),
+            None => element,
+        };
         let element = match fx.settle {
             Some(transform) => element.transform(transform),
             None if source > 0.0005 => element.opacity(opacity).opacity_group(),
@@ -2481,6 +2528,9 @@ impl LibraryPage {
     }
 
     fn store_filters(&self) {
+        if self.saves.is_some() {
+            return;
+        }
         let f = &self.filters;
         crate::app::storage_set("library-category", f.category.as_str());
         match &f.collection {

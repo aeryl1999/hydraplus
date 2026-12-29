@@ -515,7 +515,7 @@ fn install_on_steam(app_id: &str) {
     if app_id.is_empty() || !app_id.chars().all(|c| c.is_ascii_digit()) {
         return;
     }
-    crate::services::checkout::open_external(&format!("steam://install/{app_id}"));
+    crate::services::external::open_external(&format!("steam://install/{app_id}"));
     crate::services::steam_install_watch::watch_app_install(app_id);
 }
 

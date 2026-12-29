@@ -18,7 +18,7 @@ mod linux {
     const SCRIPTING_INTERFACE: &str = "org.kde.kwin.Scripting";
     const WATCH_PATH: &str = "/FocusWatch";
     const WATCH_INTERFACE: &str = "org.hydralauncher.FocusWatch";
-    const SCRIPT_PLUGIN: &str = "hydra-focus-watch";
+    const SCRIPT_PLUGIN: &str = "hydraplus-focus-watch";
     const UNREPORTED: i64 = -1;
     const METHOD_TIMEOUT: Duration = Duration::from_millis(500);
     const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);

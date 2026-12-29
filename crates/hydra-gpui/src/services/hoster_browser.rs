@@ -96,11 +96,10 @@ fn with_webview(job: impl FnOnce(Option<&Host>) + 'static, cx: &mut App) {
 
 fn create(cx: &mut App) {
     let spec = Spec {
-        title: "Hydra".into(),
+        title: "Hydra+".into(),
         size: (800.0, 600.0),
         hidden: true,
         overlay: false,
-        screen: None,
         surface: "hoster_page",
         profile: Some(DATA_DIR.with(|d| d.borrow().clone())),
         on_closed: None,

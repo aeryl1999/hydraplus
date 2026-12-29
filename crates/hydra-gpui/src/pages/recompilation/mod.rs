@@ -1135,17 +1135,6 @@ impl RecompilationPage {
             "recompilation-play",
             move || with_ctx(&h, |ctx| recomp::play(ctx, &r)),
             move |result, cx| {
-                // a launch that is held or is already running isn't one
-                let held = matches!(
-                    result.reason.as_deref(),
-                    Some("already_running" | "cloud_save_conflict" | "running")
-                );
-                if result.ok || !held {
-                    crate::services::games::track_launch(
-                        hydra_analytics::Shop::Launchbox,
-                        result.ok,
-                    );
-                }
                 let _ = weak.update(cx, |page, cx| {
                     page.launching = false;
                     match result.reason.as_deref() {
@@ -2381,7 +2370,7 @@ impl RecompilationPage {
                         button(id, ButtonTheme::Outline)
                             .label(t("view_on_github"))
                             .glyph("link-external-16", 16.)
-                            .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+                            .on_click(move |_, _, _| crate::services::external::open_external(&url))
                     })),
             )
             .child(div().h(px(1.)).bg(theme::border()))
@@ -2806,7 +2795,7 @@ impl RecompilationPage {
                     .hover(|s| s.opacity(0.8))
                     .on_click(move |_, _, _| {
                         if !repository.is_empty() {
-                            crate::services::checkout::open_external(&repository);
+                            crate::services::external::open_external(&repository);
                         }
                     })
                     .child(

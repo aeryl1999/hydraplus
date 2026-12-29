@@ -34,6 +34,20 @@ fn has_data(dir: &Path) -> bool {
     })
 }
 
+/// Only the user reads Hydra's data: it holds sign-in tokens.
+fn make_private(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error(format!("{}: {e}", dir.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // a file system without permissions (exFAT) still works
+        if let Err(error) = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+            log::warn!("hydra-db: {} stays readable: {error}", dir.display());
+        }
+    }
+    Ok(())
+}
+
 /// Opens `<native>/<db name>`, importing from `<electron>/<db name>` first
 /// when Hydra has no database yet.
 pub fn open_or_import(
@@ -41,6 +55,7 @@ pub fn open_or_import(
     electron_dir: Option<&Path>,
     db_name: &str,
 ) -> Result<(Db, Origin)> {
+    make_private(native_dir)?;
     let target = native_dir.join(db_name);
     if target.join("CURRENT").exists() || has_data(&target) {
         return Ok((Db::open(&target)?, Origin::Existing));
@@ -88,4 +103,28 @@ pub fn open_or_import(
             local_storage_entries,
         },
     ))
+}
+
+#[cfg(all(test, unix))]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        /// F-005: however open the data folder was, only the user reads it.
+        #[test]
+        fn the_data_folder_ends_private(mode in 0u32..0o1000) {
+            let dir = std::env::temp_dir()
+                .join(format!("hydra-private-{}-{mode}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            make_private(&dir).unwrap();
+            let now = std::fs::metadata(&dir).unwrap().permissions().mode();
+            prop_assert_eq!(now & 0o777, 0o700);
+            std::fs::remove_dir(&dir).unwrap();
+        }
+    }
 }

@@ -183,7 +183,7 @@ fn open_window(url: String, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("Hydra".into()),
+            title: Some("Hydra+".into()),
             appears_transparent: false,
             traffic_light_position: None,
         }),
@@ -208,7 +208,6 @@ fn open_window(url: String, cx: &mut App) {
             }
             true
         });
-        super::analytics::watch(window, "window.sign_in", cx);
         cx.new(|_| AuthView { attached: false })
     });
     let handle = match result {
@@ -291,7 +290,7 @@ fn open_window(url: String, cx: &mut App) {
             Err(error) => {
                 log::error!("auth webview: {error}");
                 #[cfg(windows)]
-                let code = super::webview_runtime::report_failure("sign_in", &error.to_string());
+                let code = super::webview_runtime::hresult(&error.to_string());
                 #[cfg(not(windows))]
                 let code = None;
                 if take_open_if(any).is_some() {
@@ -485,7 +484,7 @@ fn two_factor_on(user: Option<Value>) -> bool {
 
 pub(super) fn on_new_window(url: String, _: wry::NewWindowFeatures) -> wry::NewWindowResponse {
     if url.starts_with("http://") || url.starts_with("https://") {
-        super::checkout::open_external(&url);
+        super::external::open_external(&url);
     }
     wry::NewWindowResponse::Deny
 }
@@ -577,10 +576,7 @@ pub fn handle_external_auth(uri: &str, cx: &mut App) {
     hydra_core::souvenir_worker::trigger();
     crate::services::achievements::on_signed_in();
     crate::services::realtime::connect(cx);
-    // the event is the user's who signed in, known once they are read
-    app::reload_user_then(cx, |_| {
-        hydra_analytics::track(hydra_analytics::Event::SignIn);
-    });
+    app::reload_user(cx);
     crate::shell::reload_library(cx);
     toast::success(tr("app.successfully_signed_in"), cx);
 }

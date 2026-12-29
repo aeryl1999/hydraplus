@@ -4,7 +4,7 @@
 //!
 //! A caller opens a link with
 //! `if let Some(url) = external_url_to_open(src) { open_external(&url) }`.
-//! The main window's own `open_external` (hydra-gpui `services::checkout`)
+//! The main window's own `open_external` (hydra-gpui `services::external`)
 //! also opens `steam://` and other links the app itself builds.
 
 /// How much of a refused address is logged, in characters.

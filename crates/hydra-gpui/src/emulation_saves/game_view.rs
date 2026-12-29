@@ -339,27 +339,8 @@ fn prompt(art: AnyElement, title: String, text: String, action: Option<AnyElemen
 /// The emulation saves of the game in the options modal (`platform` is
 /// ps1 / ps2 / psp / gamecube / wii).
 pub fn render(window: &mut Window, cx: &mut App) -> AnyElement {
-    let subscribed = super::subscribed(cx);
-    if !subscribed {
-        // __upgrade
-        return div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(12.))
-            .child(
-                div()
-                    .text_color(hex(theme::BODY))
-                    .child(crate::app::tr("hydra_cloud.hydra_cloud_feature_found")),
-            )
-            .child(
-                button("game-emu-learn-more", ButtonTheme::Primary)
-                    .label(crate::app::tr("hydra_cloud.learn_more"))
-                    .on_click(|_, _, _| {
-                        crate::services::checkout::open_checkout(Default::default())
-                    }),
-            )
-            .into_any_element();
+    if !super::subscribed(cx) {
+        return div().into_any_element();
     }
     let (platform, object_id, cloud, records, loading, uploading_key) = with(|s| {
         let g = &s.game;

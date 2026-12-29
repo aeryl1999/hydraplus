@@ -194,7 +194,7 @@ mod platform {
                     PATH,
                     Some(NAME),
                     "Inhibit",
-                    &("Hydra", "Downloading or playing a game"),
+                    &("Hydra+", "Downloading or playing a game"),
                 )
                 .map_err(|e| e.to_string())?;
             let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;

@@ -48,7 +48,6 @@ struct FieldIds {
     spoiler: String,
     comments: String,
     visibility: String,
-    quality: String,
 }
 
 fn field_ids(client_id: &str) -> FieldIds {
@@ -59,7 +58,6 @@ fn field_ids(client_id: &str) -> FieldIds {
         spoiler: id("spoiler"),
         comments: id("comments"),
         visibility: id("visibility"),
-        quality: id("quality"),
     }
 }
 
@@ -521,15 +519,10 @@ pub fn render(
     let can_upload = undecided || can_retry;
     let pending = STATE.with(|st| st.borrow().action.get(&client_id).copied());
     let busy = pending.is_some();
-    let subscribed = crate::services::library_sync::has_active_subscription();
     let comments_feature = crate::screenshot_ui::comments_enabled();
     let ids = field_ids(&client_id);
     // the last review field's focus id
-    let last_field = if subscribed {
-        ids.visibility.clone()
-    } else {
-        ids.quality.clone()
-    };
+    let last_field = ids.visibility.clone();
     let is_editable = editable(s);
     let uploading = pending == Some("upload") || upload_in_flight(s);
     let has_form = is_editable || uploading;
@@ -741,58 +734,11 @@ pub fn render(
                 .navigation_overrides(
                     FocusOverrides::new()
                         .with(FocusDirection::Up, item(&before_visibility))
-                        .with(
-                            FocusDirection::Down,
-                            if subscribed {
-                                down.clone()
-                            } else {
-                                item(&ids.quality)
-                            },
-                        )
+                        .with(FocusDirection::Down, down.clone())
                         .with(FocusDirection::Left, stage.clone()),
                 )
                 .render(),
             );
-            if !subscribed {
-                // the quality options; picking 1080p only explains Hydra Cloud
-                col = col.child(
-                    DropdownSelect::new(
-                        ids.quality.clone(),
-                        "STANDARD",
-                        vec![
-                            DropdownOption::new("STANDARD", "720p"),
-                            DropdownOption::new("CLOUD", "1080p"),
-                        ],
-                        |v, _, cx| {
-                            if v == "CLOUD" {
-                                let mut options: hydra_bp_data::toast::ToastOptions<Handler> =
-                                    Default::default();
-                                options.message = Some(
-                                    tr("big_picture.screenshots_review_quality_cloud_message")
-                                        .to_string(),
-                                );
-                                crate::big_picture::components::toast::show_error(
-                                    tr("big_picture.screenshots_review_quality_cloud_title")
-                                        .to_string(),
-                                    options,
-                                    cx,
-                                );
-                            }
-                        },
-                    )
-                    .label(tr("big_picture.screenshots_review_quality"))
-                    .disabled(locked)
-                    .width(inner_w)
-                    .navigation_overrides(
-                        FocusOverrides::new()
-                            .with(FocusDirection::Up, item(&ids.visibility))
-                            .with(FocusDirection::Down, down.clone())
-                            .with(FocusDirection::Left, stage.clone())
-                            .with(FocusDirection::Right, block()),
-                    )
-                    .render(window),
-                );
-            }
             col
         });
 

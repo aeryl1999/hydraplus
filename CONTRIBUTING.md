@@ -1,19 +1,10 @@
 # Contributing
 
-Hydra doesn't accept pull requests from outside the team. Only the
-repository's collaborators can open them.
-
-You can still help:
-
-- **Bugs and ideas:** open an issue. Say what you did, what you expected and
-  what happened, with your Hydra version and operating system.
+- **Bugs and ideas:** open an issue here, not with the Hydra team. Say what you
+  did, what you expected and what happened, with your Hydra+ version and
+  operating system.
 - **Security problems:** never in an issue. Follow [SECURITY.md](SECURITY.md).
-- **Forks:** you may fork, change and share Hydra under its
-  [license](LICENSE), but you may not sell it (see the README's License
-  section).
-
-## Branches
-
-- `main`: the desktop app (Rust and GPUI) and the web app in `web/`.
-- `release/*`: the release branches of the old Electron app (4.4.x and
-  earlier).
+- **Code:** [docs/development.md](docs/development.md) has the build, the checks
+  and what to leave alone so upstream changes still merge.
+- **Forks:** you may fork, change and share Hydra+ under its [license](LICENSE),
+  but you may not sell it.

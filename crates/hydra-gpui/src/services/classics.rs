@@ -128,14 +128,6 @@ pub fn launch_from(origin: Origin, object_id: &str, disc: Option<String>, force:
             }
         },
         move |result, cx| {
-            match &result {
-                // held by the cloud save gate
-                Ok(Launched::CloudSaveBlocked { .. }) => {}
-                Ok(Launched::Executable(hydra_launch::Launch::ExecutableNotFound)) | Err(_) => {
-                    super::games::track_launch(hydra_analytics::Shop::Launchbox, false);
-                }
-                Ok(_) => super::games::track_launch(hydra_analytics::Shop::Launchbox, true),
-            }
             match result {
                 // the missing executable notice goes to every app window
                 Ok(Launched::Executable(hydra_launch::Launch::ExecutableNotFound)) => {

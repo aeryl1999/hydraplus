@@ -41,8 +41,6 @@ pub struct BigPicture {
     /// The session was seen signed in (the notification count was fetched
     /// with the account).
     signed_in_seen: bool,
-    /// Its window (analytics' screens).
-    window: gpui::WindowId,
     _subs: Vec<Subscription>,
 }
 
@@ -122,7 +120,6 @@ impl BigPicture {
             pending_route_focus: Some(pathname),
             history_key: None,
             signed_in_seen: false,
-            window: window.window_handle().window_id(),
             _subs: subs,
         };
         root.location_changed(cx);
@@ -185,11 +182,6 @@ impl BigPicture {
             changed
         });
         self.history_key = Some(location.key.clone());
-        crate::services::analytics::show(
-            self.window,
-            crate::analytics_names::big_picture_route(&location.route()),
-            &location.pathname,
-        );
         if pathname_changed {
             self.pending_route_focus = Some(location.pathname.clone());
         }
@@ -426,124 +418,9 @@ impl Render for BigPicture {
             // over the viewers, their modals and the toasts, which are window
             // portals (deferred, priority 2)
             .children(keyboard_dock.map(|dock| gpui::deferred(dock).priority(3)))
-            .children(cloud_gift_modal(window, cx))
             .children(diagnostics)
             .child(nav::elements::commit_probe(navigation_revision))
     }
-}
-
-/// The main app's gift overlay, drawn over this window's app while a gift
-/// shows, with the modal's navigation layer: Accept first, the buyer's
-/// profile above it, Decide later below; B does nothing.
-fn cloud_gift_modal(window: &mut Window, cx: &mut Context<BigPicture>) -> Option<AnyElement> {
-    use crate::big_picture::nav::Handler;
-    use crate::big_picture::nav::elements::{FocusItem, Group, Layer};
-    use hydra_bp_nav::{FocusDirection, FocusOverrideTarget, FocusOverrides};
-    if !crate::cloud_gift::bp_shown(cx) {
-        return None;
-    }
-    use crate::cloud_gift::BP_MESSAGE as MESSAGE;
-    use crate::cloud_gift::{BP_ACCEPT as ACCEPT, BP_BUYER as BUYER, BP_LATER as LATER};
-    use hydra_bp_nav::screen_actions::ScreenActionDefinition;
-    let overlay = crate::cloud_gift::entity(cx)?;
-    const REGION: &str = "big-picture-cloud-gift-modal-content";
-    // once the reveal is complete the items are focusable (Accept keeps
-    // the initial focus; `steal_focus_on_appear` lands on it after the
-    // reveal anyway)
-    let revealed = crate::cloud_gift::bp_revealed(cx);
-    let has_message = crate::cloud_gift::bp_has_message(cx);
-    let mut actions = hydra_bp_nav::screen_actions::ScreenActions::default();
-    actions.press.b = Some(ScreenActionDefinition::Handler(Handler::new(|_, _| {})));
-    // the focused message card scrolls 96px a step, then lets the focus go
-    if has_message && nav::current_focus_id().as_deref() == Some(MESSAGE) {
-        let step = |down: bool| {
-            Handler::new(move |window, cx| {
-                if !crate::cloud_gift::bp_scroll_message(down, cx) {
-                    nav::move_focus(
-                        if down {
-                            FocusDirection::Down
-                        } else {
-                            FocusDirection::Up
-                        },
-                        window,
-                    );
-                }
-            })
-        };
-        actions.direction.down = Some(ScreenActionDefinition::Handler(step(true)));
-        actions.direction.up = Some(ScreenActionDefinition::Handler(step(false)));
-    }
-    nav::screen_actions("big-picture-cloud-gift-modal", actions);
-    let item = |id: &'static str,
-                up: Option<&'static str>,
-                down: Option<&'static str>,
-                press: Option<Handler>| {
-        let mut overrides = FocusOverrides::new();
-        overrides.set(FocusDirection::Up, up.map(FocusOverrideTarget::item));
-        overrides.set(FocusDirection::Down, down.map(FocusOverrideTarget::item));
-        let item = FocusItem::new(id)
-            .navigation_overrides(overrides)
-            .focusable(revealed || id == ACCEPT);
-        match press {
-            Some(press) => item.primary(press),
-            None => item,
-        }
-        .wrap(div().id(id).size(px(1.)))
-    };
-    let focus = nav::elements::without_region(|| {
-        Layer::new("big-picture-cloud-gift-modal-layer")
-            .root_region(REGION)
-            .initial_focus(ACCEPT)
-            .scope(|| {
-                Group::vertical(REGION).scope(|| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .flex()
-                        .flex_col()
-                        .child(nav::elements::region_probe(REGION))
-                        .children(has_message.then(|| item(MESSAGE, None, Some(BUYER), None)))
-                        .child(item(
-                            BUYER,
-                            has_message.then_some(MESSAGE),
-                            Some(ACCEPT),
-                            Some(Handler::new(|_, cx| crate::cloud_gift::bp_open_buyer(cx))),
-                        ))
-                        .child(item(
-                            ACCEPT,
-                            Some(BUYER),
-                            Some(LATER),
-                            Some(Handler::new(|_, cx| {
-                                if crate::cloud_gift::bp_revealed(cx) {
-                                    crate::cloud_gift::bp_accept(cx);
-                                }
-                            })),
-                        ))
-                        .child(item(
-                            LATER,
-                            Some(ACCEPT),
-                            None,
-                            Some(Handler::new(|_, cx| crate::cloud_gift::bp_decide_later(cx))),
-                        ))
-                })
-            })
-    });
-    let size = window.viewport_size();
-    Some(
-        gpui::deferred(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(size.width)
-                .h(size.height)
-                .child(overlay)
-                .child(focus),
-        )
-        .priority(5)
-        .into_any_element(),
-    )
 }
 
 #[allow(dead_code)]

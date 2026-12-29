@@ -1373,7 +1373,7 @@
     "game_no_saves_title": "Nie znaleziono zapisów",
     "game_no_saves_found": "Nie znaleziono zapisów tej gry na kartach pamięci.",
     "game_no_memcards_title": "Nie dodano kart pamięci",
-    "game_no_memcards_description": "Nie dodano jeszcze żadnej karty pamięci. Dodaj ją, aby znaleźć zapisy tej gry i archiwizować je w chmurze.",
+    "game_no_memcards_description": "Nie dodano jeszcze żadnej karty pamięci. Dodaj ją, aby znaleźć zapisy tej gry.",
     "game_add_memory_card": "Dodaj kartę pamięci",
     "cloud_subscription_required": "Aby archiwizować i przywracać zapisy emulatorów, wymagana jest subskrypcja Hydra Cloud.",
     "no_cloud_saves": "Brak zapisów w chmurze. Utwórz kopię zapasową zapisu w sekcji Kart pamięci powyżej.",
@@ -1595,7 +1595,7 @@
     "step2_heading": "Użyj własnych ROM-ów",
     "step2_body": "Hydra nie hostuje, nie pobiera ani nie rozpowszechnia plików ROM lub BIOS. Po prostu wskaż foldery, w których przechowujesz gry. Twoje pliki pozostają na Twoim komputerze.",
     "step3_heading": "Uruchamiaj, graj, synchronizuj",
-    "step3_body": "Hydra Classics współpracuje z DuckStation, PCSX2 i RPCS3. Uruchom dowolną dopasowaną grę jednym kliknięciem. Gracze PS2 z Hydra Cloud mogą nawet tworzyć kopie zapasowe kart pamięci między urządzeniami.",
+    "step3_body": "Hydra Classics współpracuje z DuckStation, PCSX2 i RPCS3. Uruchom dowolną dopasowaną grę jednym kliknięciem.",
     "next": "Dalej",
     "explore": "Odkrywaj",
     "dont_show_again": "Nie pokazuj ponownie"

@@ -32,6 +32,11 @@ pub fn sanitize_filename(name: &str) -> String {
         .collect()
 }
 
+/// The names of a folder itself and of the one above it.
+fn is_dots(name: &str) -> bool {
+    matches!(name, "." | "..")
+}
+
 fn basename(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
@@ -53,7 +58,7 @@ fn decode_filename_value(value: &str) -> Option<String> {
         Some(decoded) => sanitize(&decoded),
         None => sanitize(normalized),
     };
-    (!sanitized.is_empty()).then_some(sanitized)
+    (!sanitized.is_empty() && !is_dots(&sanitized)).then_some(sanitized)
 }
 
 fn strip_quotes(value: &str) -> &str {
@@ -111,7 +116,12 @@ fn hash_hint(value: Option<&str>) -> Option<String> {
         return None;
     }
     let hash = value.split('#').nth(1)?;
-    if hash.is_empty() || hash.starts_with("http") || !hash.contains('.') || hash.contains('=') {
+    if hash.is_empty()
+        || is_dots(hash)
+        || hash.starts_with("http")
+        || !hash.contains('.')
+        || hash.contains('=')
+    {
         return None;
     }
     Some(hash.to_string())
@@ -125,7 +135,10 @@ pub fn filename_from_path(value: &str) -> Option<String> {
     let url = reqwest::Url::parse(value).ok()?;
     let name = url.path().rsplit('/').next()?;
     if name.contains('.') {
+        // decoding can bring separators back
         decode_uri_component(name)
+            .map(|name| sanitize_filename(&name))
+            .filter(|name| !is_dots(name))
     } else {
         None
     }
@@ -135,4 +148,45 @@ pub fn extract_download_filename(url: &str, original_url: Option<&str>) -> Optio
     hash_hint(original_url)
         .or_else(|| hash_hint(Some(url)))
         .or_else(|| filename_from_path(url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_never_a_folder_reference() {
+        for dots in [".", "..", "%2e%2e"] {
+            let header = format!("attachment; filename={dots}");
+            assert_eq!(content_disposition_filename(Some(&header)), None);
+        }
+        assert_eq!(
+            extract_download_filename("https://fuckingfast.co/x#..", None),
+            None
+        );
+        assert_eq!(
+            extract_download_filename("https://host/game.rar", Some("https://host/x#..")),
+            Some("game.rar".into())
+        );
+    }
+
+    #[test]
+    fn an_encoded_separator_stays_in_the_name() {
+        assert_eq!(
+            filename_from_path("https://host/..%2F..%2Fgame.rar").as_deref(),
+            Some(".._.._game.rar")
+        );
+    }
+
+    #[test]
+    fn ordinary_names_are_kept() {
+        assert_eq!(
+            content_disposition_filename(Some("attachment; filename=\"My Game.rar\"")).as_deref(),
+            Some("My Game.rar")
+        );
+        assert_eq!(
+            extract_download_filename("https://host/x#My.Game.rar", None).as_deref(),
+            Some("My.Game.rar")
+        );
+    }
 }

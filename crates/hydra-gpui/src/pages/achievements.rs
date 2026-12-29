@@ -1107,7 +1107,7 @@ impl Render for AchievementsPage {
                         ),
                     }),
             )
-            .when(other, |d| {
+            .when(other && subscriber, |d| {
                 // __compare-button: outline, right of the logo
                 d.child(
                     div().absolute().right(px(16.)).top(px(46.)).child(
@@ -1315,50 +1315,36 @@ impl Render for AchievementsPage {
                                 false,
                             ))
                         })
-                        .child(
-                            div()
-                                .id("earned-points")
-                                .group("earned-points")
-                                .flex()
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .items_center()
-                                .gap(px(8.))
-                                .when(!subscriber, |d| {
-                                    // --locked: the `title`, the value underlined on hover
-                                    native_title(
-                                        d.cursor_pointer().on_click(|_, _, _| {
-                                            crate::hydra_cloud::show("achievements-points");
-                                        }),
-                                        tr("achievement.how_to_earn_achievements_points"),
+                        .when(subscriber, |d| {
+                            d.child(
+                                div()
+                                    .id("earned-points")
+                                    .group("earned-points")
+                                    .flex()
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_color(hex(theme::BODY))
+                                            .child(tr("achievement.earned_points")),
                                     )
-                                })
-                                .child(
-                                    div()
-                                        .text_color(hex(theme::BODY))
-                                        .child(tr("achievement.earned_points")),
-                                )
-                                .child(
-                                    svg()
-                                        .path(icon("hydra-source"))
-                                        .size(px(18.))
-                                        .text_color(hex(theme::MUTED)),
-                                )
-                                .child(
-                                    div()
-                                        .id("earned-points-value")
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(hex(theme::MUTED))
-                                        .when(!subscriber, |d| {
-                                            d.group_hover("earned-points", |s| s.underline())
-                                        })
-                                        .child(if subscriber {
-                                            points
-                                        } else {
-                                            "??? / ???".to_string()
-                                        }),
-                                ),
-                        ),
+                                    .child(
+                                        svg()
+                                            .path(icon("hydra-source"))
+                                            .size(px(18.))
+                                            .text_color(hex(theme::MUTED)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("earned-points-value")
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(hex(theme::MUTED))
+                                            .child(points),
+                                    ),
+                            )
+                        }),
                 );
             (
                 toolbar.into_any_element(),

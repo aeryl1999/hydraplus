@@ -287,3 +287,19 @@ async fn resumes_after_pauses() {
         .unwrap();
     assert_complete(&server, &folder);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_outside_the_folder_is_not_used() {
+    let server = Server::start("127.0.0.6", MB, Rules::default());
+    let root = folder("outside");
+    let folder = root.join("downloads");
+    for name in ["..", "../planted"] {
+        let downloader = HttpDownloader::new();
+        let options = Options::new(&server.url, &folder, Some(name.into()));
+        downloader.start(options).await.unwrap();
+        assert_eq!(downloader.status().unwrap().folder_name, "download");
+        std::fs::remove_file(folder.join("download")).unwrap();
+        assert!(!root.join("planted").exists());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

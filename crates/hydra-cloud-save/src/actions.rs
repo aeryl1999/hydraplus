@@ -34,7 +34,6 @@ fn assert_can_change(ctx: &Ctx, game: &GameId) -> Result<()> {
 
 /// The checks before the folder picker opens.
 pub fn assert_can_select_custom_path(ctx: &Ctx, game: &GameId, kind: &str) -> Result<()> {
-    ctx.assert_subscription()?;
     if kind != "dir" && kind != "file" {
         return fail("cloud_save_custom_path_invalid_kind");
     }

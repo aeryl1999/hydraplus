@@ -19,7 +19,6 @@ use std::time::Duration;
 use gpui::{
     App, AppContext, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, Pixels, Point, Window,
 };
-use hydra_analytics::Input;
 use hydra_bp_nav::helpers::{
     GAMEPAD_REPEAT_INITIAL_DELAY, HOLD_THRESHOLD_MS, get_gamepad_repeat_interval,
 };
@@ -237,8 +236,8 @@ fn run_direction(direction: FocusDirection, window: &mut Window, cx: &mut App) {
 }
 
 /// The back action: the screen's B, else one step back in the history.
-pub fn trigger_back_action(input: Input, window: &mut Window, cx: &mut App) -> bool {
-    if super::trigger_screen_press(NavigationActionButton::B, input, window, cx) {
+pub fn trigger_back_action(window: &mut Window, cx: &mut App) -> bool {
+    if super::trigger_screen_press(NavigationActionButton::B, window, cx) {
         return true;
     }
     let (can_go_back, go_back) =
@@ -246,7 +245,6 @@ pub fn trigger_back_action(input: Input, window: &mut Window, cx: &mut App) -> b
     if !can_go_back {
         return false;
     }
-    crate::services::analytics::used("bp_back", input);
     audio::play(audio::Cue::Back);
     if let Some(go_back) = go_back {
         (go_back.0)(window, cx);
@@ -382,13 +380,13 @@ pub fn key_down(event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool
         return true;
     }
     if (key == "enter" || key == "space") && !event.is_held {
-        if !super::trigger_primary(Input::Keyboard, window, cx) {
-            super::trigger_screen_press(NavigationActionButton::A, Input::Keyboard, window, cx);
+        if !super::trigger_primary(window, cx) {
+            super::trigger_screen_press(NavigationActionButton::A, window, cx);
         }
         return true;
     }
     if key == "escape" && !event.is_held {
-        trigger_back_action(Input::Keyboard, window, cx);
+        trigger_back_action(window, cx);
         return true;
     }
     false
@@ -486,32 +484,31 @@ fn dispatch_hold(button: HoldButton, window: &mut Window, cx: &mut App) -> bool 
         HoldButton::Start | HoldButton::Select => None,
     };
     if let Some(item) = item
-        && super::trigger_item_hold(item, Input::Controller, window, cx)
+        && super::trigger_item_hold(item, window, cx)
     {
         return true;
     }
-    super::trigger_screen_hold(button.screen(), Input::Controller, window, cx)
+    super::trigger_screen_hold(button.screen(), window, cx)
 }
 
 /// A press: the focused item's action, else the screen's (B goes back).
 fn dispatch_press(button: HoldButton, window: &mut Window, cx: &mut App) -> bool {
-    let input = Input::Controller;
     match button {
         HoldButton::A => {
-            super::trigger_primary(input, window, cx)
-                || super::trigger_screen_press(NavigationActionButton::A, input, window, cx)
+            super::trigger_primary(window, cx)
+                || super::trigger_screen_press(NavigationActionButton::A, window, cx)
         }
-        HoldButton::B => trigger_back_action(input, window, cx),
+        HoldButton::B => trigger_back_action(window, cx),
         HoldButton::X => {
-            super::trigger_item_press(FocusItemPressButton::X, input, window, cx)
-                || super::trigger_screen_press(NavigationActionButton::X, input, window, cx)
+            super::trigger_item_press(FocusItemPressButton::X, window, cx)
+                || super::trigger_screen_press(NavigationActionButton::X, window, cx)
         }
         HoldButton::Y => {
-            super::trigger_item_press(FocusItemPressButton::Y, input, window, cx)
-                || super::trigger_screen_press(NavigationActionButton::Y, input, window, cx)
+            super::trigger_item_press(FocusItemPressButton::Y, window, cx)
+                || super::trigger_screen_press(NavigationActionButton::Y, window, cx)
         }
         HoldButton::Start | HoldButton::Select => {
-            super::trigger_screen_press(button.screen(), input, window, cx)
+            super::trigger_screen_press(button.screen(), window, cx)
         }
     }
 }

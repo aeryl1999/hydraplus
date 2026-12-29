@@ -34,3 +34,6 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # linux_process: the process evidence the watcher matches on
 hydra-capture = { path = "../hydra-capture", default-features = false }
+
+[dev-dependencies]
+proptest = "1"

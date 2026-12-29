@@ -1959,6 +1959,9 @@ fn has_media(shop_details: &Obj) -> bool {
 fn cloud_button(view: &GameDetailsView) -> Option<(&'static str, SharedString)> {
     use hydra_cloud_save::presentation::{Icon, PresentationInput, presentation};
     let game = view.game.as_ref()?;
+    if !crate::services::library_sync::has_active_subscription() {
+        return None;
+    }
     if !hydra_cloud_save::eligibility::is_v2_eligible(
         game.shop(),
         game.str("platform"),

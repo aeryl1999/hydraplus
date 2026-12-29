@@ -36,7 +36,6 @@ pub fn confirm_sign_out(cx: &mut App) {
 
 /// The session, the library and the downloads go.
 pub fn sign_out(cx: &mut App) {
-    hydra_analytics::track(hydra_analytics::Event::SignOut);
     // the cached user details
     app::storage_remove("userDetails");
     crate::services::steam_sync::reset_startup();

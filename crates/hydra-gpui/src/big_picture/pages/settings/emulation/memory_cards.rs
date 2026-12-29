@@ -1173,7 +1173,7 @@ fn render_card(
             };
             ContextMenu {
                 key: format!("memcard-{}", token(&key)),
-                items: vec![
+                items: std::iter::once(
                     ContextMenuItem::new("export", export_label)
                         .icon_asset("download-16", 16.)
                         .disabled(exporting)
@@ -1182,15 +1182,18 @@ fn render_card(
                             let save = save.clone();
                             Handler::new(move |_, cx| export(system.clone(), save.clone(), cx))
                         }),
+                )
+                .chain(subscribed.then(|| {
                     ContextMenuItem::new("backup", backup_label)
                         .icon_asset("upload", 16.)
-                        .disabled(!subscribed || backing)
+                        .disabled(backing)
                         .on_select({
                             let system = system.to_string();
                             let save = save.clone();
                             Handler::new(move |_, cx| backup(system.clone(), save.clone(), cx))
-                        }),
-                ],
+                        })
+                }))
+                .collect(),
                 position: *position,
                 on_close: Handler::new(|_, cx| with(cx, |s| s.open_menu = None)),
                 restore_focus_id: Some(menu.clone()),

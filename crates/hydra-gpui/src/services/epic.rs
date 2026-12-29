@@ -671,7 +671,7 @@ pub fn get_connection(then: Option<Then>) {
     });
     let last_public = with(|e| e.state.clone());
     let sync_cancel = with(|e| e.sync_op.as_ref().map(|op| op.cancel.clone()));
-    let subscribed = has_subscription();
+    let subscribed = super::library_sync::has_active_subscription();
     let token = TOKENS.fetch_add(1, Ordering::SeqCst);
     if let Some(then) = then {
         THEN.with(|t| t.borrow_mut().insert(token, then));
@@ -919,10 +919,6 @@ fn remote_state(
     QUERY_REVISION.fetch_add(1, Ordering::SeqCst);
     publish(state.clone(), Some(context.clone()));
     state
-}
-
-fn has_subscription() -> bool {
-    super::library_sync::has_active_subscription()
 }
 
 // ---- sign-in (window → auth --code → POST) -------------------------------
@@ -1369,7 +1365,7 @@ pub fn disconnect(connection_id: String, done: impl FnOnce(OperationResult) + 's
         return;
     };
     let last_public = with(|e| e.state.clone());
-    let subscribed = has_subscription();
+    let subscribed = super::library_sync::has_active_subscription();
     std::thread::spawn(move || {
         // The managed installs stop before the DELETE; when that fails (the
         // credentials cleanup failed) nothing is unlinked and the card shows
@@ -1894,7 +1890,7 @@ fn start_sync_for(context: Context, trigger: &'static str) {
         api,
         db,
         context: context.clone(),
-        subscribed: has_subscription(),
+        subscribed: super::library_sync::has_active_subscription(),
     };
     std::thread::spawn(move || {
         let finished = orchestrator::execute(&deps, &context, trigger, &cancel);

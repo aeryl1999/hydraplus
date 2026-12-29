@@ -12,3 +12,6 @@ serde.workspace = true
 serde_json.workspace = true
 # Pure Rust, file-format compatible with the C++ LevelDB classic-level bundles.
 rusty-leveldb = "4"
+
+[dev-dependencies]
+proptest = "1"

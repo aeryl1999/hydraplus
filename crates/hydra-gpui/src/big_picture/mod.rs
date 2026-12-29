@@ -190,7 +190,7 @@ fn open_with(startup: bool, cx: &mut App) {
         .window_bounds(Some(window_bounds))
         // frameless
         .titlebar(Some(TitlebarOptions {
-            title: Some("Hydra Big Picture".into()),
+            title: Some("Hydra+ Big Picture".into()),
             appears_transparent: true,
             traffic_light_position: None,
         }))
@@ -242,7 +242,6 @@ fn open_with(startup: bool, cx: &mut App) {
             cx.defer(closed);
             true
         });
-        crate::services::analytics::watch_big_picture(window, cx);
         cx.new(|cx| app::BigPicture::new(&path, window, cx))
     });
     let handle = match result {
@@ -270,10 +269,8 @@ fn open_with(startup: bool, cx: &mut App) {
     });
     // the main window hides while Big Picture is open
     if let Some(main) = main {
-        crate::hydra_cloud::on_main_hidden(cx);
         let _ = main.update(cx, |_, window, _| {
             window.set_visible(false);
-            crate::services::analytics::hidden(window);
         });
     }
     if !hidden {
@@ -322,6 +319,15 @@ pub fn executable_not_found(cx: &mut App) {
             ),
             ..Default::default()
         },
+        cx,
+    );
+}
+
+/// A launch waits for an answer about its saves, asked in the main window.
+pub fn saves_question(cx: &mut App) {
+    components::toast::show_warning(
+        crate::app::tr("saves.question_elsewhere"),
+        Default::default(),
         cx,
     );
 }

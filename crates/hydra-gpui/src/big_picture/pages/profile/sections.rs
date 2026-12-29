@@ -435,11 +435,6 @@ pub fn souvenirs(
         (tr("user_profile.loading_souvenirs"), None)
     } else if s.hidden {
         (tr("user_profile.locked_souvenirs"), None)
-    } else if s.own && !s.subscribed {
-        (
-            tr("user_profile.souvenirs_cloud_title"),
-            Some(tr("user_profile.souvenirs_cloud_description")),
-        )
     } else if s.own {
         (
             tr("user_profile.no_souvenirs"),
@@ -1162,81 +1157,82 @@ pub fn social(s: Social, window: &mut Window) -> AnyElement {
     let scale = window.scale_factor();
 
     Group::horizontal(SOCIAL_REGION_ID).scope(|| {
-        let achievements = Group::vertical(ACHIEVEMENTS_REGION_ID).scope(|| {
-            let body: AnyElement = if !s.can_view {
-                locked_achievements(s.own, column_w, scale)
-            } else if s.groups.is_empty() {
-                empty_line("No recent achievements")
-            } else {
+        let achievements = s.can_view.then(|| {
+            Group::vertical(ACHIEVEMENTS_REGION_ID).scope(|| {
+                let body: AnyElement = if s.groups.is_empty() {
+                    empty_line("No recent achievements")
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::spacing(5.)))
+                        .min_w_0()
+                        .children(s.groups.iter().map(|group| {
+                            let id = achievement_item_id(&group.shop, &group.object_id);
+                            let content = achievement_group_content(group, &language, now, scale);
+                            if !s.own {
+                                return div()
+                                    .rounded(px(theme::spacing(2.)))
+                                    .overflow_hidden()
+                                    .child(content)
+                                    .into_any_element();
+                            }
+                            let mut overrides = FocusOverrides::new();
+                            if let Some(friend) = first_friend.as_deref() {
+                                overrides.set(
+                                    FocusDirection::Right,
+                                    Some(FocusOverrideTarget::item(friend.to_string())),
+                                );
+                            }
+                            if first_achievement.as_deref() == Some(id.as_str()) {
+                                overrides.set(FocusDirection::Up, Some(target(s.up.as_deref())));
+                            }
+                            if last_achievement.as_deref() == Some(id.as_str()) {
+                                overrides
+                                    .set(FocusDirection::Down, Some(FocusOverrideTarget::Block));
+                            }
+                            let details =
+                                format!("/game/{}/{}/achievements", group.shop, group.object_id);
+                            let open = Handler::new(move |_, cx| {
+                                crate::big_picture::navigate(&details, cx);
+                            });
+                            let body = div()
+                                .id(SharedString::from(id.clone()))
+                                .relative()
+                                .rounded(px(theme::spacing(2.)))
+                                .when(nav::pointer_events(), |d| d.cursor_pointer())
+                                .child(
+                                    div()
+                                        .rounded(px(theme::spacing(2.)))
+                                        .overflow_hidden()
+                                        .child(content),
+                                )
+                                .when(nav::is_focus_visible(&id), |d| {
+                                    d.child(outline(2., 3., theme::spacing(2.), theme::primary()))
+                                });
+                            FocusItem::new(id)
+                                .navigation_overrides(overrides)
+                                .primary(open.clone())
+                                .on_click(open)
+                                .wrap(body)
+                                .into_any_element()
+                        }))
+                        .into_any_element()
+                };
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .gap(px(theme::spacing(5.)))
+                    .w(px(column_w))
                     .min_w_0()
-                    .children(s.groups.iter().map(|group| {
-                        let id = achievement_item_id(&group.shop, &group.object_id);
-                        let content = achievement_group_content(group, &language, now, scale);
-                        if !s.own {
-                            return div()
-                                .rounded(px(theme::spacing(2.)))
-                                .overflow_hidden()
-                                .child(content)
-                                .into_any_element();
-                        }
-                        let mut overrides = FocusOverrides::new();
-                        if let Some(friend) = first_friend.as_deref() {
-                            overrides.set(
-                                FocusDirection::Right,
-                                Some(FocusOverrideTarget::item(friend.to_string())),
-                            );
-                        }
-                        if first_achievement.as_deref() == Some(id.as_str()) {
-                            overrides.set(FocusDirection::Up, Some(target(s.up.as_deref())));
-                        }
-                        if last_achievement.as_deref() == Some(id.as_str()) {
-                            overrides.set(FocusDirection::Down, Some(FocusOverrideTarget::Block));
-                        }
-                        let details =
-                            format!("/game/{}/{}/achievements", group.shop, group.object_id);
-                        let open = Handler::new(move |_, cx| {
-                            crate::big_picture::navigate(&details, cx);
-                        });
-                        let body = div()
-                            .id(SharedString::from(id.clone()))
-                            .relative()
-                            .rounded(px(theme::spacing(2.)))
-                            .when(nav::pointer_events(), |d| d.cursor_pointer())
-                            .child(
-                                div()
-                                    .rounded(px(theme::spacing(2.)))
-                                    .overflow_hidden()
-                                    .child(content),
-                            )
-                            .when(nav::is_focus_visible(&id), |d| {
-                                d.child(outline(2., 3., theme::spacing(2.), theme::primary()))
-                            });
-                        FocusItem::new(id)
-                            .navigation_overrides(overrides)
-                            .primary(open.clone())
-                            .on_click(open)
-                            .wrap(body)
-                            .into_any_element()
-                    }))
-                    .into_any_element()
-            };
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(theme::spacing(5.)))
-                .w(px(column_w))
-                .min_w_0()
-                .child(nav::elements::region_probe(ACHIEVEMENTS_REGION_ID))
-                .child(section_header(
-                    "Recent Achievements",
-                    super::compact_number(s.unlocked_count),
-                ))
-                .child(body)
+                    .child(nav::elements::region_probe(ACHIEVEMENTS_REGION_ID))
+                    .child(section_header(
+                        "Recent Achievements",
+                        super::compact_number(s.unlocked_count),
+                    ))
+                    .child(body)
+            })
         });
         let friends = Group::vertical(FRIENDS_REGION_ID).scope(|| {
             let body: AnyElement = if s.friends.is_empty() {
@@ -1302,7 +1298,7 @@ pub fn social(s: Social, window: &mut Window) -> AnyElement {
             .gap(px(theme::spacing(14.)))
             .px(px(theme::spacing(16.)))
             .child(nav::elements::region_probe(SOCIAL_REGION_ID))
-            .child(achievements)
+            .children(achievements)
             .child(friends)
             .into_any_element()
     })
@@ -1342,316 +1338,6 @@ fn square(url: &str, d: f32, radius: f32, scale: f32) -> Option<AnyElement> {
             .object_fit(ObjectFit::Fill)
             .into_any_element(),
     )
-}
-
-/// A made-up achievement group behind the lock.
-const LOCKED_GAME_ICON: &str =
-    "https://cdn.cloudflare.steamstatic.com/steam/apps/2050650/capsule_184x69.jpg";
-const LOCKED_ROWS: [(&str, &str, &str, i64, &str); 2] = [
-    (
-        "Nice One, Stranger!",
-        "Complete a request for the Merchant.",
-        "https://cdn.cloudflare.steamstatic.com/steam/apps/2050650/header.jpg",
-        760,
-        "Earned recently",
-    ),
-    (
-        "A Masterpiece",
-        "Get the exclusive upgrade for a weapon.",
-        "https://cdn.cloudflare.steamstatic.com/steam/apps/2050650/capsule_231x87.jpg",
-        1280,
-        "Earned 2 days ago",
-    ),
-];
-/// The preview group's height: the 48px header, 4, two 80px rows 4 apart.
-const LOCKED_PREVIEW_H: f32 = 48. + 4. + 80. + 4. + 80.;
-
-/// The locked preview's icons: the 135deg white sheen over the secondary
-/// hover color, the picture (cropped to cover) scaled and blurred inside
-/// it (a picture that fails to load leaves the sheen).
-fn locked_icon(
-    url: &str,
-    d: f32,
-    radius: f32,
-    zoom: f32,
-    blur: f32,
-    dim: bool,
-    scale: f32,
-) -> AnyElement {
-    let dev = (d * scale).round() as u32;
-    let key = format!("bp-locked-icon:{dev}:{dim}:{url}");
-    let picture = art::picture(&key, url, move |image| {
-        let mut out = art::cover_fill(&image, dev, dev);
-        if dim {
-            // saturation 0.9, brightness 0.9 (the element does the blur)
-            let m = [
-                [
-                    0.213 + 0.787 * 0.9,
-                    0.715 - 0.715 * 0.9,
-                    0.072 - 0.072 * 0.9,
-                ],
-                [
-                    0.213 - 0.213 * 0.9,
-                    0.715 + 0.285 * 0.9,
-                    0.072 - 0.072 * 0.9,
-                ],
-                [
-                    0.213 - 0.213 * 0.9,
-                    0.715 - 0.715 * 0.9,
-                    0.072 + 0.928 * 0.9,
-                ],
-            ];
-            for pixel in out.pixels_mut() {
-                let [r, g, b, _] = pixel.0.map(|c| c as f32);
-                for (i, row) in m.iter().enumerate() {
-                    pixel.0[i] = ((row[0] * r + row[1] * g + row[2] * b) * 0.9)
-                        .round()
-                        .clamp(0., 255.) as u8;
-                }
-            }
-        }
-        Made::from(out)
-    })
-    .image();
-    div()
-        .relative()
-        .flex_none()
-        .size(px(d))
-        .rounded(px(radius))
-        .overflow_hidden()
-        .bg(theme::secondary_hover())
-        .child(div().absolute().inset_0().bg(gpui::linear_gradient(
-            135.,
-            gpui::linear_color_stop(crate::theme::white(0.16), 0.),
-            gpui::linear_color_stop(crate::theme::white(0.), 0.42),
-        )))
-        .children(picture.map(|image| {
-            crate::components::grow::scaled(
-                img(ImageSource::Render(image))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(px(radius))
-                    .object_fit(ObjectFit::Fill)
-                    .when(dim, |i| i.opacity(0.78))
-                    .blur(px(blur)),
-                zoom,
-            )
-        }))
-        .into_any_element()
-}
-
-/// A radial gradient from the center (black at 0.48 alpha, 0.34 at 42%,
-/// 0.62 at 100%) over a flat 0.28 black: black whose alpha follows the
-/// farthest-corner circle, the flat layer under it composited in.
-fn lock_overlay_image(w: u32, h: u32) -> image::RgbaImage {
-    let (cx, cy) = (w as f32 / 2., h as f32 / 2.);
-    let radius = (cx * cx + cy * cy).sqrt().max(1.);
-    image::RgbaImage::from_fn(w.max(1), h.max(1), |x, y| {
-        let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-        let t = ((dx * dx + dy * dy).sqrt() / radius).min(1.);
-        let g = if t <= 0.42 {
-            0.48 + (0.34 - 0.48) * (t / 0.42)
-        } else {
-            0.34 + (0.62 - 0.34) * ((t - 0.42) / 0.58)
-        };
-        let alpha = 1. - (1. - g) * (1. - 0.28);
-        image::Rgba([0, 0, 0, (alpha * 255.).round() as u8])
-    })
-}
-
-/// The locked achievements: a blurred, dimmed made-up group behind the
-/// Hydra Cloud message (the viewed profile has no subscription).
-fn locked_achievements(own: bool, width: f32, scale: f32) -> AnyElement {
-    let small = |t: String| {
-        div()
-            .text_size(px(14.))
-            .line_height(theme::normal_line_height(14.))
-            .child(t)
-    };
-    let header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(theme::spacing(4.)))
-        .min_h(px(48.))
-        .min_w_0()
-        .px(px(theme::spacing(3.)))
-        .bg(theme::secondary())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme::spacing(2.)))
-                .min_w_0()
-                .child(locked_icon(
-                    LOCKED_GAME_ICON,
-                    28.,
-                    6.,
-                    1.25,
-                    3.,
-                    false,
-                    scale,
-                ))
-                .child(
-                    small("Achievement preview".to_string())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(theme::text())
-                        .font_weight(FontWeight::BOLD)
-                        .blur(px(3.)),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(theme::spacing(2.)))
-                .text_color(theme::text_secondary())
-                .child(small("(3 new)".to_string()))
-                .child(
-                    small("14/35".to_string())
-                        .text_color(theme::text())
-                        .font_weight(FontWeight::BOLD),
-                ),
-        );
-    let rows = LOCKED_ROWS
-        .iter()
-        .map(|(name, description, url, points, earned)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme::spacing(3.)))
-                .min_w_0()
-                .p(px(theme::spacing(3.)))
-                .bg(theme::secondary())
-                .child(locked_icon(
-                    url,
-                    56.,
-                    theme::SPACING_UNIT,
-                    1.35,
-                    5.,
-                    true,
-                    scale,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(theme::SPACING_UNIT))
-                        .min_w_0()
-                        .child(
-                            small(name.to_string())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_color(theme::text())
-                                .font_weight(FontWeight::BOLD)
-                                .blur(px(3.)),
-                        )
-                        .child(
-                            small(description.to_string())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_color(theme::text_secondary())
-                                .blur(px(3.)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .items_end()
-                        .gap(px(theme::SPACING_UNIT))
-                        .ml_auto()
-                        .whitespace_nowrap()
-                        .text_color(theme::text_secondary())
-                        .child(
-                            small(format!("+{points} pts."))
-                                .text_color(theme::text())
-                                .font_weight(FontWeight::BOLD),
-                        )
-                        .child(small(earned.to_string())),
-                )
-        });
-    // the locked groups: a 1.25px blur, 0.72 opacity
-    let preview = div()
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .opacity(0.72)
-        .opacity_group()
-        .blur(px(1.25))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .min_w_0()
-                .rounded(px(theme::spacing(2.)))
-                .overflow_hidden()
-                .child(header)
-                .child(div().flex().flex_col().gap(px(4.)).children(rows)),
-        );
-    let (w, h) = (
-        (width * scale).round() as u32,
-        (LOCKED_PREVIEW_H * scale).round() as u32,
-    );
-    let veil = art::art(&format!("bp-lock-veil:{w}x{h}"), move |_| {
-        Some(Made::from(lock_overlay_image(w, h)))
-    })
-    .image();
-    let message = if own {
-        "You need Hydra Cloud in order to display achievements in your own profile."
-    } else {
-        "This user is required to have Hydra Cloud in order to display achievements in his profile."
-    };
-    div()
-        .relative()
-        .min_w_0()
-        .child(preview)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(theme::spacing(2.)))
-                .overflow_hidden()
-                .children(veil.map(|image| {
-                    img(ImageSource::Render(image))
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(theme::spacing(2.)))
-                        .object_fit(ObjectFit::Fill)
-                }))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(theme::spacing(3.)))
-                        .p(px(theme::spacing(5.)))
-                        .text_color(theme::text())
-                        .child(icon("sparkle-fill", 24., theme::text()))
-                        .child(
-                            div()
-                                .max_w(px(420.))
-                                .text_center()
-                                .text_size(px(16.))
-                                .line_height(px(16. * 1.35))
-                                .font_weight(FontWeight::BOLD)
-                                .child(exact(message)),
-                        ),
-                ),
-        )
-        .into_any_element()
 }
 
 /// One achievement group's content.

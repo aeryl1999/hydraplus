@@ -1,95 +1,117 @@
 <div align="center">
 
-[<img src="resources/icon.png" width="144"/>](https://hydralauncher.gg)
+<img src="resources/icon.png" width="128" alt="Hydra+ icon"/>
 
-  <h1 align="center">Hydra Launcher</h1>
+# Hydra+
 
-  <p align="center">
-    <strong>Hydra Launcher is a gaming platform created to be the single tool that you need in order to manage your gaming library, from PC games to the classics.</strong>
-  </p>
+is a [Hydra Launcher](https://github.com/hydralauncher/hydra) fork that runs on
+Linux, keeps your saves local and sends no usage analytics.
 
-[![build](https://img.shields.io/github/actions/workflow/status/hydralauncher/hydra/build.yml?branch=main)](https://github.com/hydralauncher/hydra/actions/workflows/build.yml)
-[![release](https://img.shields.io/github/v/release/hydralauncher/hydra)](https://github.com/hydralauncher/hydra/releases)
-
-![Hydra Launcher Home Page](docs/screenshot.png)
+[Changes](#changes-from-hydra) · [Install](#install) · [Data](#your-data) · [Roadmap](#roadmap) · [Build](docs/development.md)
 
 </div>
 
-## Download
+Based on Hydra 5.0.4. Unofficial, and not affiliated with the Hydra team.
 
-Get Hydra for Windows and Linux at [hydralauncher.gg](https://hydralauncher.gg). There are no official macOS builds for now.
+## Changes from Hydra
 
-## Features
+**Removed**
 
-### Library
+- Hydra Cloud's sales screens: checkout, gifts and upgrade prompts
+- Usage analytics
+- The updater, the support chat and the feedback form
+- The Windows build and the web app
 
-- Add games you own, or any executable as a custom game, and organize them with collections, favorites and pins
-- Import your Steam library, playtime and achievements by connecting your Steam account
-- Link your Epic Games account to import, install and launch your Epic library
-- Scan your drives for games that are already installed
-- Track playtime for everything you launch through Hydra
-- Customize covers, heroes, logos and icons, or pick artwork from SteamGridDB
-- Create desktop and Steam shortcuts for any game
+**Added or changed**
 
-### Catalogue
+- Hydra Cloud features (cloud saves, souvenirs, VikingFile downloads, animated
+  avatars and banners, achievement comparison) show only to accounts that
+  already subscribe
+- [Save snapshots](#saves) in a folder you choose, which Syncthing can share
+  between your devices
+- A Saves page in the sidebar, to see and manage every game's snapshots
+- Its own name, data folder, command and `hydraplus://` links, so it can be
+  installed beside an official Hydra
+- AppImage, Flatpak, deb and Arch packages
+- Downloads can't write to or delete anything outside their folder
+- Emulator downloads are checked against the SHA-256 GitHub publishes, where
+  there is one
+- The data folder is readable only by your user
+- A message when another overlay in a game's Steam launch options blocks this one
 
-- Navigate through a rich catalogue with a powerful suggestion algorithm
-- Discover new games that you haven't played before
-- Read and write reviews, unlocked once you have played a game for a while
-- See ProtonDB ratings on Linux before you install
+The rest works as in Hydra 5.0.4.
 
-### Downloads
+## Install
 
-- Built-in download manager with a queue, pause and resume, seeding control and automatic extraction
-- Debrid service support for faster downloads
+Files are on the [Releases](https://github.com/aeryl1999/hydraplus/releases)
+page. Builds marked *beta* are not proper releases.
 
-### Hydra Classics
+| System | How |
+|---|---|
+| **Steam Deck** | In Desktop Mode, make the `.AppImage` executable and run it. "Add to Steam" shows it in Gaming Mode. |
+| **CachyOS, Arch** | `sudo pacman -U hydraplus-*.pkg.tar.zst` |
+| **Flatpak** | `flatpak install --user ./hydraplus-*.flatpak` |
+| **Debian, Ubuntu** | `sudo apt install ./hydraplus-*-amd64.deb` |
 
-- Point Hydra at your ROM folders and get a matched library with covers, metadata and one-click play
-- Works with DuckStation, PCSX2, RPCS3, shadPS4, PPSSPP, Dolphin and RetroArch, and can find or install them for you
-- Recomps: install community recompiled classics that run natively on PC, then point Hydra to your ROM and play
+There is no updater: install a newer build over the old one.
 
-### Achievements
+## Your data
 
-- Unlock achievements with in-game notifications and a custom unlock sound
-- Steam and Epic achievements merged into a single list per game
-- RetroAchievements integration for classic games, plus trophy tracking in RPCS3 and shadPS4
+| What | Where |
+|---|---|
+| Settings, library, login | `~/.config/hydraplus` |
+| Helper files | `~/.local/share/hydraplus` |
+| Screenshots | `~/Pictures/Hydra+` |
+| Save snapshots | The folder you choose, `Hydra+ Saves` unless you rename it |
 
-### Hydra Cloud
+Hydra+ still uses Hydra's servers for the catalogue. If you sign in, with the
+same free account, your profile, games, playtime and achievements sync with
+them, as in Hydra.
 
-- Save your game progress in the cloud, with automatic sync and conflict resolution
-- Cloud saves for emulator games, memory cards included
-- Save your achievements on the cloud, then show and compare them with other users
-- Souvenirs: a screenshot saved at the moment an achievement unlocks
-- Animated profile pictures and banners
+### Saves
 
-### Social
+Once you choose a folder, Hydra+ takes a snapshot of a game's saves each time it
+closes. The newest 10 per game are kept; you can change that, or keep all.
+Snapshots you take yourself, with the button or `Ctrl + F9` in a game, stay until
+you delete them.
 
-- Have a nice profile that shows what you are playing to your friends, with visibility controls
-- Add friends by friend code and chat with them without leaving the launcher
-- Capture screenshots with a hotkey or your gamepad, then share them on your profile
-- Climb the leaderboards for playtime, achievements, sessions and more
+To share saves, put the folder in Syncthing and open it in Hydra+ on the other
+device. Before a game starts, the newest save is put in place. If you played on
+both, Hydra+ asks which one to continue.
 
-### Everything else
+If a game uses Hydra Cloud saves, those are restored before launch instead.
 
-- Big Picture mode for controller-first play on the TV or a handheld
-- Decky Loader plugin for Steam Deck
-- Run Windows games on Linux through Proton and UMU, with per-game Proton versions, Wine prefixes, Winetricks, GameMode and MangoHud
-- [Custom themes](https://hydralauncher.gg/docs/custom-themes) with a built-in editor and a theme store
-- Available in more than 30 languages
+Not covered: emulator saves, and saves kept in the Windows registry. Games you
+added by hand don't match between devices. Epic's own cloud saves still work.
 
-## Build from source and contributing
+## Roadmap
 
-Please refer to our documentation: [hydralauncher.gg/docs](https://hydralauncher.gg/docs/building-from-source)
+**Next**
 
-Hydra doesn't accept outside pull requests. Issues are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+- Snapshots of emulator saves and memory cards
+- Your own key for the snapshot hotkey
+- One-click Steam import, read from the Steam client on your computer: it adds
+  your installed games, with their playtime, and launches them through Steam.
+  No account or server needed
 
-## Contributors
+**Later**
 
-<a href="https://github.com/hydralauncher/hydra/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=hydralauncher/hydra" />
-</a>
+- Export and import of the library, playtime and settings
+- A theme editor
+
+**Not planned**
+
+- A hosted service of its own
+- An automatic updater
+- Windows and macOS builds
+
+## Problems
+
+Report them [here](https://github.com/aeryl1999/hydraplus/issues), not to the
+Hydra team. For security problems, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-Hydra is licensed under the [Apache License 2.0 with the Commons Clause](LICENSE): you may use, change and share Hydra, but you may not sell it. Versions published before this license change stay under the MIT License. Some bundled components keep their own licenses; [NOTICE](NOTICE) lists them.
+Hydra's: Apache 2.0 with the Commons Clause ([LICENSE](LICENSE)). You may use,
+change and share it, not sell it. [NOTICE](NOTICE) lists the parts under other
+licenses.

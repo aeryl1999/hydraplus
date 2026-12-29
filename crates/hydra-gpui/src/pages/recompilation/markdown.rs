@@ -1301,7 +1301,7 @@ fn text_element(items: &[&Item], base: Style, ctx: &mut Ctx) -> AnyElement {
     gpui::InteractiveText::new(ctx.id("text"), styled)
         .on_click(ranges, move |index, _, _| {
             if let Some(url) = urls.get(index) {
-                crate::services::checkout::open_external(url);
+                crate::services::external::open_external(url);
             }
         })
         .into_any_element()
@@ -1334,7 +1334,7 @@ fn image_element(item: &Item, width: f32, ctx: &mut Ctx) -> AnyElement {
     if let Some(href) = href.clone() {
         wrap = wrap
             .cursor_pointer()
-            .on_click(move |_, _, _| crate::services::checkout::open_external(&href));
+            .on_click(move |_, _, _| crate::services::external::open_external(&href));
     }
     wrap.into_any_element()
 }

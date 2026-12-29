@@ -13,35 +13,6 @@
 //!   sync defaults migration.
 //! - [`save_folder`] is the options modal's "Open save folder" lookup.
 
-// The `cloud_save_*` error codes written in this crate (build.rs), for the
-// analytics (`hydra_analytics::set_known_codes`).
-include!(concat!(env!("OUT_DIR"), "/error_codes.rs"));
-
-/// The codes this crate builds at run time (`format!`), spelled out so that
-/// build.rs collects them into [`ERROR_CODES`]. Add one here with its
-/// `format!`.
-#[allow(dead_code)]
-const BUILT_ERROR_CODES: &[&str] = &[
-    // cloud_save/restore/replace_targets.rs `hash_path`
-    "cloud_save_restore_temp_hash_task_failed",
-    "cloud_save_restore_temp_hash_failed",
-    "cloud_save_restore_staging_hash_task_failed",
-    "cloud_save_restore_staging_hash_failed",
-    "cloud_save_restore_final_hash_task_failed",
-    "cloud_save_restore_final_hash_failed",
-    "cloud_save_restore_skip_hash_task_failed",
-    "cloud_save_restore_skip_hash_failed",
-    // eligibility.rs `disc_wrong_game_error_code`, sync.rs (a disc provider)
-    "cloud_save_rpcs3_save_wrong_game",
-    "cloud_save_shadps4_save_wrong_game",
-    "cloud_save_rpcs3_disc_missing",
-    "cloud_save_shadps4_disc_missing",
-    // shadps4.rs `disc_error_code`
-    "cloud_save_shadps4_disc_unverified",
-    "cloud_save_shadps4_disc_mismatch",
-    "cloud_save_shadps4_disc_stale_sku",
-];
-
 // ---- the native engine
 #[allow(dead_code)]
 mod constants;
@@ -70,6 +41,7 @@ pub mod environment;
 pub mod error;
 pub mod game_root;
 pub mod launch;
+pub mod local;
 pub mod merge;
 pub mod model;
 pub mod paths;
@@ -105,10 +77,24 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("cloud-save")
+            .on_thread_start(lower_priority)
             .enable_all()
             .build()
             .expect("cloud save runtime")
     })
+}
+
+/// Puts this thread behind the game: save work waits for idle CPU and disk.
+/// New threads it starts inherit that.
+pub fn lower_priority() {
+    // Linux keeps both per thread; `0` is this one. Not the idle disk class:
+    // a busy game could starve it for good.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        // IOPRIO_WHO_PROCESS; best effort (2), its lowest level (7)
+        libc::syscall(libc::SYS_ioprio_set, 1, 0, (2 << 13) | 7);
+    }
 }
 
 /// Runs one of the engine's async functions to completion on a worker thread.

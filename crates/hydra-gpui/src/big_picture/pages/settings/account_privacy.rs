@@ -1,12 +1,10 @@
-//! The Account and Privacy settings tab: Privacy (profile, souvenirs and
-//! screenshots visibility, who can comment on screenshots, cloud gifts),
-//! Hydra Cloud (the subscription lines and its button), Blocked Users
+//! The Account and Privacy settings tab: Privacy (profile and screenshots
+//! visibility, who can comment on screenshots) and Blocked Users
 //! (`GET /profile/blocks?take=12&skip=0`).
 //!
-//! The selects and the checkbox save through the Account tab's
-//! `PATCH /profile`, Unblock through its unblock, and the Hydra Cloud button
-//! opens the checkout page. The screenshot rows show when the user has
-//! those values (Hydra has no feature list).
+//! The selects save through the Account tab's `PATCH /profile`, Unblock
+//! through its unblock. The screenshot rows show when the user has those
+//! values (Hydra has no feature list).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,11 +27,8 @@ use crate::big_picture::pages::library::art;
 use crate::big_picture::theme;
 
 pub const PRIVACY_SELECT_ID: &str = "account-privacy-profile-visibility";
-const SOUVENIRS_SELECT_ID: &str = "account-privacy-souvenirs-visibility";
 const SCREENSHOTS_SELECT_ID: &str = "account-privacy-screenshots-visibility";
 const COMMENTS_SELECT_ID: &str = "account-privacy-screenshot-comments-policy";
-const CLOUD_GIFTS_ID: &str = "account-privacy-cloud-gifts";
-const HYDRA_CLOUD_ID: &str = "account-privacy-hydra-cloud";
 
 /// One blocked user.
 #[derive(Clone)]
@@ -155,25 +150,16 @@ pub fn render(state: &AccountPrivacyState, width: f32, window: &mut Window) -> A
     };
     let field = |key: &str| user.get(key).and_then(Value::as_str).map(str::to_string);
     let profile = field("profileVisibility").unwrap_or_else(|| "PUBLIC".into());
-    let souvenirs = field("souvenirsVisibility").unwrap_or_else(|| "PRIVATE".into());
     let screenshots = field("screenshotsVisibility");
     let comments = field("screenshotCommentsPolicy");
-    let gifts = user
-        .get("allowCloudGifts")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let (cloud_lines, cloud_action) = crate::pages::settings::account::cloud_section(&user);
-
     // the order of the focus items down the page
-    let mut ids: Vec<String> = vec![PRIVACY_SELECT_ID.into(), SOUVENIRS_SELECT_ID.into()];
+    let mut ids: Vec<String> = vec![PRIVACY_SELECT_ID.into()];
     if screenshots.is_some() {
         ids.push(SCREENSHOTS_SELECT_ID.into());
     }
     if comments.is_some() {
         ids.push(COMMENTS_SELECT_ID.into());
     }
-    ids.push(CLOUD_GIFTS_ID.into());
-    ids.push(HYDRA_CLOUD_ID.into());
     for blocked in &state.blocked {
         ids.push(format!("account-privacy-blocked-user-{}", blocked.id));
     }
@@ -199,24 +185,14 @@ pub fn render(state: &AccountPrivacyState, width: f32, window: &mut Window) -> A
             .render(window)
     };
 
-    let mut privacy: Vec<AnyElement> = vec![
-        select(
-            PRIVACY_SELECT_ID,
-            "profileVisibility",
-            tr("settings.profile_visibility"),
-            profile,
-            visibility(),
-            window,
-        ),
-        select(
-            SOUVENIRS_SELECT_ID,
-            "souvenirsVisibility",
-            tr("settings.souvenirs_visibility"),
-            souvenirs,
-            visibility(),
-            window,
-        ),
-    ];
+    let mut privacy: Vec<AnyElement> = vec![select(
+        PRIVACY_SELECT_ID,
+        "profileVisibility",
+        tr("settings.profile_visibility"),
+        profile,
+        visibility(),
+        window,
+    )];
     if let Some(value) = screenshots {
         privacy.push(select(
             SCREENSHOTS_SELECT_ID,
@@ -250,18 +226,6 @@ pub fn render(state: &AccountPrivacyState, width: f32, window: &mut Window) -> A
             window,
         ));
     }
-    privacy.push(
-        Checkbox::new(CLOUD_GIFTS_ID, gifts)
-            .label(tr("settings.allow_cloud_gifts"))
-            .secondary_text(tr("settings.allow_cloud_gifts_description"))
-            .block(true)
-            .navigation_overrides(chain(&ids, at(CLOUD_GIFTS_ID)))
-            .on_change(|checked, _, _| {
-                save("allowCloudGifts", if checked { "true" } else { "false" })
-            })
-            .render(),
-    );
-
     let section_content = |children: Vec<AnyElement>| {
         div()
             .flex()
@@ -280,22 +244,6 @@ pub fn render(state: &AccountPrivacyState, width: f32, window: &mut Window) -> A
             .child(copy)
             .into_any_element()
     };
-
-    let cloud = vec![
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .children(cloud_lines.into_iter().map(line))
-            .into_any_element(),
-        Button::new(HYDRA_CLOUD_ID, cloud_action)
-            .full_width()
-            .navigation_overrides(chain(&ids, at(HYDRA_CLOUD_ID)))
-            .on_click(Handler::new(|_, _| {
-                crate::services::checkout::open_checkout(Default::default())
-            }))
-            .render(window),
-    ];
 
     let blocked: Vec<AnyElement> = if state.blocked.is_empty() {
         vec![line("You have no blocked users.".into())]
@@ -388,11 +336,6 @@ pub fn render(state: &AccountPrivacyState, width: f32, window: &mut Window) -> A
             &tr("settings.privacy"),
             text(&tr("settings.profile_visibility_description")),
             Some(section_content(privacy)),
-        ))
-        .child(settings_section(
-            "Hydra Cloud",
-            text("Check your subscription status and manage your Hydra Cloud plan."),
-            Some(section_content(cloud)),
         ))
         .child(settings_section(
             "Blocked Users",

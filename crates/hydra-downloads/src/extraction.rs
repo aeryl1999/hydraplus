@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::layout::{self, Download};
 use crate::manager::{Event, Manager};
+use crate::removal;
 
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(1000);
 const MAX_ARCHIVE_EXTRACTION_PASSES: usize = 2;
@@ -242,7 +243,10 @@ impl Extraction {
         let Some(download) = self.download() else {
             return false;
         };
-        let Some(folder) = text(&download, "folderName") else {
+        let (Some(folder), Some(file)) = (
+            text(&download, "folderName"),
+            removal::folder_path(&download),
+        ) else {
             self.fail(
                 "No downloaded file was found to extract",
                 None,
@@ -251,9 +255,11 @@ impl Extraction {
             return false;
         };
         let base = PathBuf::from(text(&download, "downloadPath").unwrap_or_default());
-        let file = base.join(&folder);
-        let folder_path = Path::new(&folder);
-        let extracted_name = folder_path.with_extension("");
+        // "...rar" without its extension is ".."
+        let mut extracted_name = Path::new(&folder).with_extension("");
+        if removal::inside(&base, &extracted_name).is_none() {
+            extracted_name = PathBuf::from("download");
+        }
         let extracted_folder = extracted_name.to_string_lossy().into_owned();
         let output = base.join(&extracted_name);
         let resume =
@@ -584,7 +590,10 @@ impl Extraction {
         let Some(download) = self.download() else {
             return;
         };
-        let Some(folder) = text(&download, "folderName") else {
+        let (Some(folder), Some(path)) = (
+            text(&download, "folderName"),
+            removal::folder_path(&download),
+        ) else {
             self.fail(
                 "No downloaded file was found to extract",
                 None,
@@ -592,7 +601,6 @@ impl Extraction {
             );
             return;
         };
-        let path = Path::new(&text(&download, "downloadPath").unwrap_or_default()).join(&folder);
         let Ok(meta) = std::fs::metadata(&path) else {
             self.fail(
                 "No downloaded file was found to extract",
@@ -668,7 +676,10 @@ impl Extraction {
         let Some(download) = self.download() else {
             return;
         };
-        let Some(folder) = text(&download, "folderName") else {
+        let (Some(folder), Some(path)) = (
+            text(&download, "folderName"),
+            removal::folder_path(&download),
+        ) else {
             self.fail(
                 "No downloaded file was found to extract",
                 None,
@@ -684,7 +695,6 @@ impl Extraction {
             self.extract_downloaded_file();
             return;
         }
-        let path = Path::new(&text(&download, "downloadPath").unwrap_or_default()).join(&folder);
         if path.is_file() {
             self.handle_unsupported(&path, true);
         } else if self.extract_files_in_directory(&path, None) {
@@ -817,4 +827,65 @@ pub fn directory_size(path: &Path) -> u64 {
                 .sum()
         })
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A zip holding `planted`, a one-byte stored file.
+    fn zip() -> Vec<u8> {
+        let name = b"planted";
+        // time, date, CRC-32 of "x", both sizes, name length, extra length
+        let mut entry = vec![
+            0, 0, 0x21, 0, 0x83, 0x16, 0xdc, 0x8c, 1, 0, 0, 0, 1, 0, 0, 0,
+        ];
+        entry.extend([name.len() as u8, 0, 0, 0]);
+        let mut out = b"PK\x03\x04\x0a\0\0\0\0\0".to_vec();
+        out.extend(&entry);
+        out.extend(name);
+        out.push(b'x');
+        let directory = out.len() as u8;
+        out.extend(b"PK\x01\x02\x0a\0\x0a\0\0\0\0\0");
+        out.extend(&entry);
+        // comment, disk, attributes and offset
+        out.extend([0; 14]);
+        out.extend(name);
+        let size = out.len() as u8 - directory;
+        out.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        out.extend([size, 0, 0, 0, directory, 0, 0, 0, 0, 0]);
+        out
+    }
+
+    #[test]
+    fn an_archive_named_with_dots_extracts_inside_the_downloads_folder() {
+        let root = std::env::temp_dir().join(format!("hydra-extract-dots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let downloads = root.join("home").join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        let db = Arc::new(Db::open(root.join("db")).unwrap());
+        let manager = Manager::new(db.clone(), None, &root, Box::new(|_| {}));
+        // "...zip" without its extension is "..", "..zip" is "."
+        for (archive, folder) in [
+            ("...zip", "download"),
+            ("..zip", "download"),
+            ("game.zip", "game"),
+        ] {
+            std::fs::write(downloads.join(archive), zip()).unwrap();
+            let download = json!({
+                "shop": "steam", "objectId": "1", "downloadPath": downloads.to_string_lossy(),
+                "folderName": archive, "progress": 1, "automaticallyDeleteArchiveFiles": true,
+            });
+            layout::put(&db, download.as_object().unwrap());
+            let extraction = Extraction::new(manager.clone(), db.clone(), "steam:1".into());
+            assert!(extraction.extract_downloaded_file(), "{archive}");
+            let saved = layout::get(&db, "steam:1").unwrap();
+            assert_eq!(text(&saved, "folderName").as_deref(), Some(folder));
+            assert!(downloads.join(folder).join("planted").is_file());
+            assert!(!downloads.join("planted").exists(), "{archive}");
+            assert!(!root.join("home").join("planted").exists(), "{archive}");
+        }
+        drop(manager);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

@@ -1,15 +1,13 @@
 //! The 40px title bar: the Hydra mark and the navigation arrows over the
 //! sidebar, the library search, and the Windows caption buttons (hit-tested
 //! by Windows itself, so snap layouts work).
-//! No wordmark or version badge: the mark is the plain white logo, or the
-//! moving cloud one (cloud_mark.rs) for Hydra Cloud subscribers.
+//! No wordmark or version badge: the mark is the plain white logo.
 //! On Linux the window has client-side decorations: the bar moves the window
 //! (double-click maximizes) and the buttons call GPUI's window actions.
 //! On macOS the traffic lights are the window controls: main.rs centers them
 //! on the bar, the bar keeps their gutter clear and drops the mark, and the
 //! sidebar's column runs up to the window's top edge.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -73,26 +71,25 @@ pub(crate) fn drag_area(bar: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 
 use crate::assets::icon;
-use crate::cloud_mark::{self, CloudMark};
 use crate::custom_theme::{apply, slot};
 use crate::data::Shared;
 use crate::library::LibraryPage;
 use crate::nav::NavEvent;
 use crate::shell::TITLE_BAR_HEIGHT;
 use crate::theme::{self, ease, ease_out, hex, white};
-use crate::update_indicator::{self, UpdateIndicator};
 
 /// macOS: the traffic lights' column (main.rs puts them 14px in, 20px apart),
 /// kept clear of the bar's own controls. Full screen hides the lights.
 const TRAFFIC_LIGHT_GUTTER: f32 = 80.0;
+/// The mark's size (the logo is 55 by 49).
+const MARK_W: f32 = 24.0;
+const MARK_H: f32 = MARK_W * 49.0 / 55.0;
 
 const NAV_ARROW_SIZE: f32 = 28.0;
 /// Between the back and forward arrows.
 const NAV_ARROW_GAP: f32 = 2.0;
 /// The brand area's right inset (the arrows' right edge, like the profile row's).
 const BRAND_RIGHT_INSET: f32 = 17.0;
-/// Kept clear between the update indicator and the arrows.
-const UPDATE_ARROWS_CLEARANCE: f32 = 8.0;
 
 const BIG_PICTURE_GAP: f32 = 4.0;
 
@@ -106,21 +103,12 @@ pub struct TitleBar {
     search: Entity<EditableTextState>,
     search_focus: FocusHandle,
     debounce: Option<Task<()>>,
-    /// Hydra Cloud subscribers' mark; None draws the white one.
-    cloud_mark: Option<Entity<CloudMark>>,
-    /// The update indicator right of the mark, and the room it has.
-    update: Entity<UpdateIndicator>,
-    update_room: Rc<Cell<f32>>,
     sidebar_width: f32,
     can_back: bool,
     can_forward: bool,
     /// The field's focus as last rendered (the dropdown opens and closes with it).
     was_focused: bool,
     on_library: bool,
-    /// The page's path, sent with feedback.
-    route: String,
-    /// Only signed-in users can send feedback.
-    signed_in: bool,
     /// Maximized, full screen and viewport size as last seen by the bounds
     /// observer.
     window_shape: Option<(bool, bool, gpui::Size<gpui::Pixels>)>,
@@ -162,15 +150,6 @@ impl TitleBar {
         subs.push(cx.on_focus(&search_focus, window, |_, _, cx| cx.notify()));
         subs.push(cx.on_blur(&search_focus, window, |_, _, cx| cx.notify()));
         crate::search::set_field(search.downgrade(), cx);
-        let session = crate::app::session(cx);
-        subs.push(cx.observe(&session, |this: &mut Self, session, cx| {
-            let signed_in = session.read(cx).signed_in;
-            if this.signed_in != signed_in {
-                this.signed_in = signed_in;
-                cx.notify();
-            }
-        }));
-        let signed_in = session.read(cx).signed_in;
         // Only a size or maximize change redraws the bar. Moves fire this
         // too, and a redraw per move made dragging the window lag.
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
@@ -180,32 +159,18 @@ impl TitleBar {
                 cx.notify();
             }
         }));
-        // macOS draws no mark (the traffic lights take that corner)
-        let cloud_mark = (!cfg!(target_os = "macos")
-            && crate::data::cached_user(&shared.db).is_some_and(|u| u.has_subscription))
-        .then(|| cx.new(|cx| CloudMark::new(window, cx)));
         let sidebar_width = crate::data::SidebarFilters::stored(&shared.db).width;
-        let update_room = Rc::new(Cell::new(0.0));
-        let update = {
-            let room = update_room.clone();
-            cx.new(|cx| UpdateIndicator::new(room, cx))
-        };
         TitleBar {
             shared,
             page,
             search,
             search_focus,
             debounce: None,
-            cloud_mark,
-            update,
-            update_room,
             sidebar_width,
             can_back: false,
             can_forward: false,
             was_focused: false,
             on_library: true,
-            route: "/".to_string(),
-            signed_in,
             window_shape: Some(window_shape(window)),
             _subs: subs,
         }
@@ -216,13 +181,11 @@ impl TitleBar {
         can_back: bool,
         can_forward: bool,
         on_library: bool,
-        route: String,
         cx: &mut Context<Self>,
     ) {
         self.can_back = can_back;
         self.can_forward = can_forward;
         self.on_library = on_library;
-        self.route = route;
         cx.notify();
     }
 
@@ -302,55 +265,6 @@ fn nav_arrow(id: &'static str, name: &'static str, enabled: bool) -> gpui::State
     crate::components::title_tip::title(el, title)
 }
 
-/// The feedback button left of Big Picture: an icon in the Big Picture
-/// button's look (0.6 opacity, full with white .1 under the pointer).
-fn feedback_button(route: String) -> impl IntoElement {
-    div()
-        .id("title-bar-feedback")
-        .occlude()
-        .map(crate::components::focus::keyboard_button)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(24.))
-        .mr(px(4.))
-        .rounded(px(4.))
-        .opacity(0.6)
-        .cursor_pointer()
-        .transitions(|t| {
-            t.opacity(millis(100).with_easing(ease))
-                .bg(millis(100).with_easing(ease))
-        })
-        .hover(|s| s.opacity(1.).bg(white(0.1)))
-        .child(
-            svg()
-                .path(icon("bug"))
-                .size(px(14.))
-                .text_color(hex(theme::MUTED)),
-        )
-        .on_click(move |_, window, cx| {
-            let skipped = crate::services::rendering::skipped_legacy_gpu();
-            let gpu = window.gpu_specs().map(|gpu| {
-                // on the CPU because the GPU is on AMD's legacy driver: the
-                // report names the GPU, not WARP
-                if let Some(skipped) = skipped {
-                    format!("{skipped} (software rendering, AMD legacy driver)")
-                } else if gpu.driver_name.is_empty() {
-                    gpu.device_name
-                } else {
-                    format!(
-                        "{} ({} {})",
-                        gpu.device_name, gpu.driver_name, gpu.driver_info
-                    )
-                    .trim_end()
-                    .to_string()
-                }
-            });
-            crate::components::feedback_modal::open(route.clone(), gpu, cx);
-        })
-}
-
 /// The caption buttons: 10px line glyphs in #DADBE1, hover 10% of it
 /// (close: #E81123 with a white glyph), pressed 20%.
 pub(crate) fn caption_button(
@@ -375,15 +289,7 @@ pub(crate) fn caption_button(
         .occlude()
         .map(|d| {
             if cfg!(windows) {
-                // Windows presses it: no click listener hears of it
                 d.window_control_area(area)
-                    .on_mouse_up(gpui::MouseButton::Left, move |_, _, _| {
-                        crate::services::analytics::pressed(match area {
-                            WindowControlArea::Min => "window_minimize",
-                            WindowControlArea::Max => "window_maximize",
-                            _ => "window_close",
-                        });
-                    })
             } else {
                 d.on_click(move |_, window, cx| match area {
                     WindowControlArea::Min => window.minimize_window(),
@@ -516,27 +422,10 @@ impl Render for TitleBar {
         } else {
             TRAFFIC_LIGHT_GUTTER
         };
-        // the update indicator gets what the mark and the arrows leave, less
-        // 8px so it never touches the arrows
         let mark = !mac && (!native || crate::services::prefs::hyprland());
         // `h4 { font-size: 0 }`: the theme hides the title, so the mark
         // leaves its width to the update indicator
         let title_hidden = apply::font_size(slot::TITLE_BAR_TITLE) == Some(0.0);
-        let mark_w = if mark && !title_hidden {
-            cloud_mark::MARK_W
-        } else {
-            0.0
-        };
-        let arrows_w = NAV_ARROW_SIZE * 2.0 + NAV_ARROW_GAP;
-        self.update_room.set(
-            sidebar_width
-                - left
-                - BRAND_RIGHT_INSET
-                - mark_w
-                - update_indicator::MARGIN
-                - UPDATE_ARROWS_CLEARANCE
-                - arrows_w,
-        );
         let brand = div()
             .w(px(sidebar_width))
             .h_full()
@@ -565,8 +454,7 @@ impl Render for TitleBar {
                         // a theme that decorates the h4 (its own logo in a
                         // ::before) styles a "Hydra" title text, not the
                         // mark: the text, so the logo isn't doubled
-                        let as_text =
-                            self.cloud_mark.is_none() && (before.is_some() || after.is_some());
+                        let as_text = before.is_some() || after.is_some();
                         row.child(
                             div()
                                 .flex()
@@ -583,7 +471,7 @@ impl Render for TitleBar {
                                             .text_color(white(1.0))
                                             .map(|d| apply::text(d, slot::TITLE_BAR_TITLE))
                                             .when(title_hidden, |d| d.hidden())
-                                            .child("Hydra"),
+                                            .child("Hydra+"),
                                     )
                                 })
                                 .when(!as_text, |d| {
@@ -595,25 +483,22 @@ impl Render for TitleBar {
                                             // replaces the title (its ::before
                                             // and ::after draw instead)
                                             .when(title_hidden, |d| d.hidden())
-                                            .child(match &self.cloud_mark {
-                                                Some(mark) => mark.clone().into_any_element(),
-                                                None => svg()
+                                            .child(
+                                                svg()
                                                     .path(icon("hydra-logo"))
                                                     .flex_none()
-                                                    .w(px(cloud_mark::MARK_W))
-                                                    .h(px(cloud_mark::MARK_H))
+                                                    .w(px(MARK_W))
+                                                    .h(px(MARK_H))
                                                     .text_color(
                                                         apply::text_color(slot::TITLE_BAR_TITLE)
                                                             .unwrap_or(white(1.0)),
-                                                    )
-                                                    .into_any_element(),
-                                            }),
+                                                    ),
+                                            ),
                                     )
                                 })
                                 .children(after),
                         )
-                    })
-                    .child(self.update.clone()),
+                    }),
             )
             .child(nav);
 
@@ -787,10 +672,6 @@ impl Render for TitleBar {
                     .px(px(16.))
                     .child(field),
             )
-            .when(self.signed_in, |bar| {
-                let route = self.route.clone();
-                bar.child(feedback_button(route))
-            })
             // .title-bar__big-picture: opens Big Picture
             .child(
                 div()

@@ -30,7 +30,7 @@ const CLOUD_ACTION_HORIZONTAL_PADDING: f32 = 18.;
 type HeroBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 /// `position_y` places taller art: 0 shows its top, 1 its bottom.
-fn cover_rect(b: Bounds<Pixels>, aspect: f32, position_y: f32) -> Bounds<Pixels> {
+pub(crate) fn cover_rect(b: Bounds<Pixels>, aspect: f32, position_y: f32) -> Bounds<Pixels> {
     let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
     let (w, h) = if aspect > bw / bh {
         (bh * aspect, bh)
@@ -380,6 +380,33 @@ impl GamePage {
                     .transitions(|t| t.text_color(millis(200).with_easing(ease)))
                     .group_hover("hero-edit", |s| s.text_color(hex(theme::BODY))),
             );
+            // the save snapshots: the game on the Saves page
+            let saves = crate::saves::supports(&route_shop).then(|| {
+                let path = format!(
+                    "/saves/{route_shop}/{route_id}?title={}",
+                    crate::nav::encode(&self.route.title)
+                );
+                let button = glass(
+                    "hero-saves",
+                    Some(crate::custom_theme::slot::EDIT_CUSTOM_GAME_BUTTON),
+                )
+                .w(px(40.))
+                .on_click(move |_, _, cx| crate::shell::navigate(path.clone(), cx))
+                .child(
+                    svg()
+                        .path(icon("history"))
+                        .size(px(16.))
+                        .text_color(hex(theme::MUTED))
+                        .transitions(|t| t.text_color(millis(200).with_easing(ease)))
+                        .group_hover("hero-saves", |s| s.text_color(hex(theme::BODY))),
+                );
+                crate::components::tooltip::attach(
+                    button,
+                    "hero-saves",
+                    crate::app::tr("saves.title"),
+                    crate::components::tooltip::Place::Top,
+                )
+            });
             // the cloud save widget: a neutral trigger (the hero's
             // .game-details__cloud-sync-button look wins over the v2 tones),
             // the sync's progress bar at the bottom
@@ -448,6 +475,7 @@ impl GamePage {
                     crate::app::tr("game_details.edit_game_modal_button"),
                     crate::components::tooltip::Place::Top,
                 ))
+                .children(saves)
                 .children(emulation)
                 .children(cloud);
             // Element opacity is an offscreen pass in GPUI CE: only while it slides in.

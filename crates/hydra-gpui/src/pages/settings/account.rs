@@ -1,5 +1,5 @@
 //! The Account tab: privacy selects, the account's username and email, the
-//! Hydra Cloud subscription, cloud gifts and blocked users.
+//! two-factor group and blocked users.
 
 use std::sync::Arc;
 
@@ -32,54 +32,6 @@ fn text(user: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
-}
-
-/// The Hydra Cloud section: the small lines and the button label.
-pub(crate) fn cloud_section(user: &Value) -> (Vec<SharedString>, SharedString) {
-    let subscription = user.get("subscription");
-    let expires = subscription
-        .and_then(|s| s.get("expiresAt"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let Some(expires_ms) = hydra_core::library::parse_iso_millis(expires) else {
-        return (
-            vec![tr("settings.no_subscription")],
-            tr("settings.become_subscriber"),
-        );
-    };
-    let language = app::i18n().language().to_string();
-    let date = hydra_i18n::date::format_date(&language, expires_ms);
-    if expires_ms > app::now_ms() {
-        let renewing = subscription
-            .and_then(|s| s.get("status"))
-            .and_then(Value::as_str)
-            == Some("active");
-        let lines = if renewing {
-            vec![
-                tr_with(
-                    "settings.subscription_renews_on",
-                    &[("date", date.as_str().into())],
-                ),
-                tr("settings.bill_sent_until"),
-            ]
-        } else {
-            vec![
-                tr("settings.subscription_renew_cancelled"),
-                tr_with(
-                    "settings.subscription_active_until",
-                    &[("date", date.as_str().into())],
-                ),
-            ]
-        };
-        return (lines, tr("settings.manage_subscription"));
-    }
-    (
-        vec![tr_with(
-            "settings.subscription_expired_at",
-            &[("date", date.as_str().into())],
-        )],
-        tr("settings.renew_subscription"),
-    )
 }
 
 /// The two-factor group's line, its button label and the auth page the
@@ -116,7 +68,7 @@ fn two_factor_section(user: &Value) -> Option<(SharedString, SharedString, Page)
     ))
 }
 
-/// Saves the form's values for the visibility selects and cloud gifts;
+/// Saves the form's values for the visibility selects;
 /// the screenshot privacy selects patch only their field. `done` gets
 /// whether `PATCH /profile` succeeded (the user details patched first).
 pub(crate) fn save_account(
@@ -135,14 +87,13 @@ pub(crate) fn save_account(
         let mut souvenirs = Some(text(&user, "souvenirsVisibility"))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "PRIVATE".into());
-        let mut gifts = user
+        let gifts = user
             .get("allowCloudGifts")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         match key {
             "profileVisibility" => profile = value.to_string(),
             "souvenirsVisibility" => souvenirs = value.to_string(),
-            "allowCloudGifts" => gifts = value == "true",
             _ => {}
         }
         body.insert("profileVisibility".into(), json!(profile));
@@ -300,12 +251,7 @@ impl SettingsPage {
         let show_policy = screenshots_feature
             && crate::services::features::enabled("SCREENSHOT_COMMENTS")
             && !policy.is_empty();
-        let (lines, action) = cloud_section(&user);
         let two_factor = two_factor_section(&user);
-        let gifts = user
-            .get("allowCloudGifts")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
         let email = text(&user, "email");
 
         let profile_select = self.profile_visibility.render_with(
@@ -534,59 +480,6 @@ impl SettingsPage {
                         ),
                     )
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(group_title(tr("settings.hydra_cloud")))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(16.))
-                            .children(lines.into_iter().map(|l| {
-                                div()
-                                    .text_size(px(11.67))
-                                    .text_color(hex(theme::BODY))
-                                    .child(l)
-                            })),
-                    )
-                    .child(
-                        div().flex().child(
-                            button("account-checkout", ButtonTheme::Outline)
-                                .glyph("cloud", 16.)
-                                .label(action)
-                                .on_click(|_, _, _| {
-                                    crate::services::checkout::open_checkout(Default::default())
-                                }),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(group_title(tr("settings.cloud_gifts")))
-                    .child(
-                        checkbox(
-                            "account-gifts",
-                            gifts,
-                            tr("settings.allow_cloud_gifts"),
-                            busy,
-                        )
-                        .when(!busy, |d| {
-                            d.on_click(cx.listener(move |page: &mut SettingsPage, _, _, cx| {
-                                page.save_account(
-                                    "allowCloudGifts",
-                                    if gifts { "false" } else { "true" },
-                                    cx,
-                                )
-                            }))
-                        }),
-                    ),
-            )
             .child(
                 div()
                     .flex()

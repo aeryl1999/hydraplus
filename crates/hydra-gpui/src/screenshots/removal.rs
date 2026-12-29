@@ -52,7 +52,6 @@ fn remove(
     service: &Service,
     client_id: &str,
     should_delete: impl Fn(&LocalScreenshot) -> bool,
-    telemetry_outcome: &str,
 ) -> bool {
     let Some(screenshot) = service.store.get(client_id) else {
         return false;
@@ -77,18 +76,12 @@ fn remove(
         None => service.store.delete(client_id),
     }
     upload::cancel(client_id);
-    service.record("review", telemetry_outcome, None);
     true
 }
 
 pub fn delete_local_screenshot(service: &Service, client_id: &str) -> bool {
     let owner = service.owner_id();
-    remove(
-        service,
-        client_id,
-        |s| s.is_visible_to(owner.as_deref()),
-        "delete",
-    )
+    remove(service, client_id, |s| s.is_visible_to(owner.as_deref()))
 }
 
 /// Remove a missing screenshot (one removal per screenshot at a time).
@@ -102,12 +95,7 @@ fn remove_missing(service: &Service, client_id: &str) -> bool {
             return false;
         }
     }
-    let removed = remove(
-        service,
-        client_id,
-        LocalScreenshot::is_unpublished_file,
-        "missing_file",
-    );
+    let removed = remove(service, client_id, LocalScreenshot::is_unpublished_file);
     if let Some(pending) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         pending.remove(client_id);
     }
@@ -199,15 +187,9 @@ pub fn delete_for_game(service: &Service, shop: &str, object_id: &str) -> usize 
     files_for_game(service, shop, object_id)
         .iter()
         .filter(|s| {
-            remove(
-                service,
-                &s.client_id,
-                |current| {
-                    current.is_visible_to(owner.as_deref())
-                        && current.is_file_for_game(shop, object_id)
-                },
-                "delete",
-            )
+            remove(service, &s.client_id, |current| {
+                current.is_visible_to(owner.as_deref()) && current.is_file_for_game(shop, object_id)
+            })
         })
         .count()
 }

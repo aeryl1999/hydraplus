@@ -142,7 +142,7 @@ pub fn take_report(args: &[String]) {
         eprintln!("error screen: no report at {}", path.display());
         return;
     };
-    hydra_update::apply::wait_for_exit(report.pid, WAIT_FOR_CRASHED);
+    wait_for_exit(report.pid, WAIT_FOR_CRASHED);
     eprintln!(
         "error screen: run {} stopped: {}",
         report.pid, report.message
@@ -271,7 +271,7 @@ fn forwarded_args(args: &[String]) -> Vec<String> {
                 it.next();
             }
             "--hidden" if !scripted => {}
-            link if link.starts_with("hydralauncher://") => {}
+            link if super::deeplink::is_link(link) => {}
             _ => out.push(arg.clone()),
         }
     }
@@ -293,7 +293,41 @@ fn relaunch(report: &Path) -> std::io::Result<()> {
     for var in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", DEV_PANIC] {
         command.env_remove(var);
     }
-    hydra_update::apply::spawn_detached(&mut command).map(|_| ())
+    spawn_detached(&mut command).map(|_| ())
+}
+
+/// Starts `command` in its own session, outliving this process.
+fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<u32> {
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and touches no shared state.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    command.spawn().map(|child| child.id())
+}
+
+/// Waits until the process `pid` is gone, `timeout` at most.
+fn wait_for_exit(pid: u32, timeout: Duration) {
+    #[cfg(unix)]
+    {
+        let start = std::time::Instant::now();
+        // SAFETY: kill with signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 && start.elapsed() < timeout {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (pid, timeout);
 }
 
 /// The path from `src/` on, else the file name.

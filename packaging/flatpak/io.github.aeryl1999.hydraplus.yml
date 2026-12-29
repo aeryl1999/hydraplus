@@ -1,0 +1,71 @@
+# Repackages the release deb (tools/package/package-flatpak.sh puts it beside a
+# copy of this file as hydraplus.deb).
+id: io.github.aeryl1999.hydraplus
+# GNOME for WebKitGTK 4.1; 51 is the last runtime that ships it
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: hydraplus
+separate-locales: false
+
+# A game launcher runs Windows games through umu and pressure-vessel, which
+# need what Flathub's Heroic asks for.
+finish-args:
+  - --allow=devel
+  - --allow=multiarch
+  - --allow=per-app-dev-shm
+  - --device=all
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=x11
+  - --socket=pulseaudio
+  - --filesystem=home
+  - --filesystem=/mnt
+  - --filesystem=/media
+  - --filesystem=/run/media
+  - --filesystem=/run/udev:ro
+  - --filesystem=xdg-run/pipewire-0
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --system-talk-name=org.freedesktop.UDisks2
+
+# 32-bit games
+add-extensions:
+  org.freedesktop.Platform.Compat.i386:
+    directory: lib/i386-linux-gnu
+    version: '26.08'
+  org.freedesktop.Platform.GL32:
+    directory: lib/i386-linux-gnu/GL
+    version: '1.4'
+    versions: 26.08;1.4
+    subdirectories: true
+    no-autodownload: true
+    autodelete: false
+    add-ld-path: lib
+    merge-dirs: vulkan/icd.d;glvnd/egl_vendor.d;OpenCL/vendors;lib/dri;lib/d3d;vulkan/explicit_layer.d;vulkan/implicit_layer.d
+    download-if: active-gl-driver
+    enable-if: active-gl-driver
+
+cleanup-commands:
+  - mkdir -p /app/lib/i386-linux-gnu/GL
+
+modules:
+  - name: hydraplus
+    buildsystem: simple
+    build-options:
+      strip: false
+      no-debuginfo: true
+    build-commands:
+      - ar x hydraplus.deb
+      - tar -xf data.tar.xz
+      # the sidecars stay beside the executable, where Hydra+ looks for them
+      - mkdir -p /app/bin && cp -a opt/hydraplus /app/hydraplus
+      - ln -s /app/hydraplus/hydraplus /app/bin/hydraplus
+      - sed -e 's|^Exec=.*|Exec=hydraplus %U|' -e "s|^Icon=.*|Icon=$FLATPAK_ID|" usr/share/applications/hydraplus.desktop > out.desktop
+      - install -Dm644 out.desktop "/app/share/applications/$FLATPAK_ID.desktop"
+      - install -Dm644 usr/share/icons/hicolor/256x256/apps/hydraplus.png "/app/share/icons/hicolor/256x256/apps/$FLATPAK_ID.png"
+    sources:
+      - type: file
+        path: hydraplus.deb

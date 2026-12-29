@@ -1117,7 +1117,7 @@ impl HomePage {
                         let (shop, object_id) = (target.shop.clone(), target.object_id.clone());
                         Handler::new(move |_, _| {
                             if shop == "steam" {
-                                crate::services::checkout::open_external(&format!(
+                                crate::services::external::open_external(&format!(
                                     "https://store.steampowered.com/app/{object_id}/"
                                 ));
                             } else {

@@ -128,11 +128,8 @@ pub fn on_close(window: &mut Window, cx: &mut App) -> bool {
         super::quit::request(cx, false);
         return false;
     }
-    // the Hydra Cloud page's popup goes with the window
-    crate::hydra_cloud::on_main_hidden(cx);
     window.set_visible(false);
     mark_in_tray();
-    super::analytics::hidden(window);
     // the window comes back from the tray as a new one: start over at the
     // start page now, which also stops the game page media.
     crate::shell::reset_to(start_path(), cx);

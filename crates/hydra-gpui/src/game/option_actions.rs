@@ -209,7 +209,7 @@ pub(crate) fn request_steam_uninstall(app_id: &str, cx: &mut App) {
     let url = format!("steam://uninstall/{app_id}");
     ui_thread::spawn(
         "steam-uninstall",
-        move || crate::services::checkout::open_external_checked(&url),
+        move || crate::services::external::open_external_checked(&url),
         move |opened: Result<(), String>, cx| {
             if let Err(error) = opened {
                 // the URL didn't open (no steam:// handler)

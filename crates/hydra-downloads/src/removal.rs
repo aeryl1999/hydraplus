@@ -1,7 +1,7 @@
 //! Removing a download's files (not an Epic install), optionally with the
 //! archive it was extracted from.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use hydra_db::{Db, keys};
 use serde_json::{Map, Value};
@@ -16,9 +16,24 @@ fn text(download: &Map<String, Value>, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `name` in the `base` folder; `None` unless that is strictly inside it.
+/// Names come from download sources and servers, and what they name gets
+/// written to and deleted.
+pub(crate) fn inside(base: &Path, name: &Path) -> Option<PathBuf> {
+    let path = base.join(name);
+    let safe = !base.as_os_str().is_empty()
+        && !name.components().any(|c| matches!(c, Component::ParentDir))
+        && path.starts_with(base)
+        // by components: "." is the folder itself
+        && path.components().ne(base.components());
+    safe.then_some(path)
+}
+
+/// `<downloadPath>/<folderName>`; `None` when that isn't inside the
+/// download path.
 pub fn folder_path(download: &Map<String, Value>) -> Option<PathBuf> {
-    let folder = text(download, "folderName")?;
-    Some(Path::new(&text(download, "downloadPath").unwrap_or_default()).join(folder))
+    let base = text(download, "downloadPath")?;
+    inside(Path::new(&base), Path::new(&text(download, "folderName")?))
 }
 
 /// `sourceArchiveName` inside the download path, never the folder itself or
@@ -34,7 +49,7 @@ fn source_archive_path(download: &Map<String, Value>) -> Option<PathBuf> {
     if relative.is_absolute()
         || relative
             .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+            .any(|c| matches!(c, Component::ParentDir))
     {
         return None;
     }
@@ -180,11 +195,16 @@ pub fn delete_game_folder(db: &Db, id: &str, delete_source_archive: bool) -> Res
         return Err("TODO(downloads): removing Epic installations".into());
     }
     let folder = folder_path(&download);
+    // the record still goes, or the entry could never be removed
+    let refused = folder.is_none() && text(&download, "folderName").is_some();
+    if refused {
+        log::error!("[deleteGameFolder] {id}: not inside its downloads folder, no file deleted");
+    }
     if let Some(folder) = &folder {
         remove(folder, true)?;
         remove(Path::new(&format!("{}.meta", folder.display())), false)?;
     }
-    let volumes = if delete_source_archive {
+    let volumes = if delete_source_archive && !refused {
         source_archive(&download)
             .map(|a| archive_volumes(&a))
             .unwrap_or_default()
@@ -244,4 +264,100 @@ pub fn delete_game_folder(db: &Db, id: &str, delete_source_archive: bool) -> Res
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// `<root>/home/downloads`, with a file beside the downloads folder that
+    /// must survive.
+    fn tree(name: &str) -> (PathBuf, PathBuf, Db) {
+        let root =
+            std::env::temp_dir().join(format!("hydra-removal-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let downloads = root.join("home").join("downloads");
+        std::fs::create_dir_all(downloads.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        for file in ["home/keep", "home/downloads/keep", "elsewhere/keep"] {
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let db = Db::open(root.join("db")).unwrap();
+        (root, downloads, db)
+    }
+
+    fn delete(db: &Db, downloads: &Path, folder: &str) {
+        let download = json!({
+            "downloadPath": downloads.to_string_lossy(),
+            "folderName": folder,
+            "sourceArchiveName": "keep",
+        });
+        db.put_in(keys::DOWNLOADS, "steam:1", &download).unwrap();
+        delete_game_folder(db, "steam:1", folder != "game").unwrap();
+        assert!(
+            db.get_in::<Value>(keys::DOWNLOADS, "steam:1").is_none(),
+            "{folder}: the record stays"
+        );
+    }
+
+    #[test]
+    fn a_folder_name_outside_the_downloads_folder_deletes_nothing() {
+        let (root, downloads, db) = tree("outside");
+        let absolute = root.join("elsewhere").to_string_lossy().into_owned();
+        for folder in ["..", ".", "./", "a/..", "a/../..", absolute.as_str()] {
+            delete(&db, &downloads, folder);
+            for file in ["home/keep", "home/downloads/keep", "elsewhere/keep"] {
+                assert!(root.join(file).exists(), "{folder}: {file} is gone");
+            }
+        }
+        drop(db);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_download_s_own_files_are_deleted() {
+        let (root, downloads, db) = tree("inside");
+        std::fs::create_dir_all(downloads.join("game/data")).unwrap();
+        std::fs::write(downloads.join("game.meta"), "x").unwrap();
+        delete(&db, &downloads, "game");
+        std::fs::write(downloads.join("rom.iso"), "x").unwrap();
+        delete(&db, &downloads, "rom.iso");
+        for gone in ["game", "game.meta", "rom.iso"] {
+            assert!(!downloads.join(gone).exists(), "{gone} stays");
+        }
+        assert!(root.join("home/keep").exists());
+        drop(db);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_path_needs_a_downloads_folder() {
+        let download = json!({ "folderName": "game" });
+        assert_eq!(folder_path(download.as_object().unwrap()), None);
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// F-001: a name from a source or server never leaves, or is, the
+        /// downloads folder.
+        #[test]
+        fn a_download_name_stays_inside(parts in prop::collection::vec(
+            prop_oneof![Just("."), Just(".."), Just(""), Just("/"), Just("a"), Just("b c")],
+            0..8,
+        ), slash in any::<bool>()) {
+            let base = Path::new("/home/u/downloads");
+            let name = parts.join(if slash { "/" } else { "" });
+            if let Some(path) = inside(base, Path::new(&name)) {
+                prop_assert!(path.starts_with(base));
+                prop_assert!(path.components().count() > base.components().count());
+                prop_assert!(!path.components().any(|c| c == Component::ParentDir));
+            }
+        }
+    }
 }

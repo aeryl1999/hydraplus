@@ -25,10 +25,9 @@ const PLAY_LEVEL_LOW_SECONDS: f64 = 3600.0;
 const PLAY_LEVEL_HIGH_SECONDS: f64 = 3.0 * 3600.0;
 const HEATMAP_MONTH_MIN_WEEKS: usize = 3;
 const HEATMAP_MONTH_END_WEEKS: usize = 2;
-// Keep in sync with the activity graph
-// (crates/hydra-gpui/src/pages/leaderboards/stats.rs).
-const HEATMAP_DAY_LABELS_WIDTH: f64 = 36.0;
-const HEATMAP_GAP: f64 = 6.0;
+/// The activity graph's sizes: it draws what `heatmap_cells` fits.
+pub const HEATMAP_DAY_LABELS_WIDTH: f64 = 36.0;
+pub const HEATMAP_GAP: f64 = 6.0;
 const HEATMAP_MIN_CELL_SIZE: f64 = 12.0;
 const HEATMAP_MAX_CELL_SIZE: f64 = 32.0;
 /// Merged into "reviews" by the API (hydra-api#858), so it is never listed.

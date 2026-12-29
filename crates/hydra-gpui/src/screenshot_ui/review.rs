@@ -206,17 +206,6 @@ fn change_draft(s: &LocalScreenshot, f: impl FnOnce(&mut ReviewDraft), commit: b
     });
 }
 
-fn has_active_subscription() -> bool {
-    crate::app::user_details()
-        .and_then(|u| {
-            u.get("subscription")?
-                .get("expiresAt")?
-                .as_str()
-                .and_then(hydra_core::library::parse_iso_millis)
-        })
-        .is_some_and(|expires| expires > crate::app::now_ms())
-}
-
 /// The Hydra Cloud badge: "Hydra Cloud" on the darkened teal-to-blue
 /// gradient.
 fn cloud_badge() -> AnyElement {
@@ -497,37 +486,6 @@ pub fn render(
             window,
         )
     };
-    let quality = (!has_active_subscription()).then(|| {
-        let on_change: Rc<dyn Fn(&'static str, &mut Window, &mut App)> = Rc::new(|value, _, _| {
-            if value == "CLOUD" {
-                crate::hydra_cloud::show("achievements");
-            }
-        });
-        segmented(
-            v,
-            format!("review-quality-{id}"),
-            tc("upload_quality"),
-            vec![
-                SegOption {
-                    value: "STANDARD",
-                    label: "720p".into(),
-                    locked: false,
-                    addon: None,
-                },
-                SegOption {
-                    value: "CLOUD",
-                    label: "1080p".into(),
-                    locked: true,
-                    addon: Some(cloud_badge()),
-                },
-            ],
-            "STANDARD",
-            form_disabled,
-            on_change,
-            now,
-            window,
-        )
-    });
     // ---- spoiler (with its hint) and comments
     let spoiler = {
         let screenshot = s.clone();
@@ -679,7 +637,6 @@ pub fn render(
                 .children(title_field)
                 .child(description)
                 .child(visibility)
-                .children(quality)
                 .child(spoiler)
                 .children(comments),
         )

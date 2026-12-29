@@ -299,7 +299,7 @@ fn offer_card(index: usize, offer: &Offer, currency: &str, compact: bool) -> Any
         .hover(|s| s.bg(white(0.1)))
         .cursor_pointer()
         .map(crate::components::focus::keyboard_link)
-        .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+        .on_click(move |_, _, _| crate::services::external::open_external(&url))
         .child(
             div()
                 .size(px(40.))
@@ -480,7 +480,7 @@ impl GamePage {
                 .gap(px(16.))
                 .pr(px(16.))
                 .map(crate::components::focus::keyboard_link)
-                .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+                .on_click(move |_, _, _| crate::services::external::open_external(&url))
                 .child(
                     div()
                         .flex_1()

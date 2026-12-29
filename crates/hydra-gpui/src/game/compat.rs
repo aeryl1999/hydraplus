@@ -493,7 +493,7 @@ pub(crate) fn tool_toggle(
                         .gap(px(4.))
                         .cursor_pointer()
                         .text_color(hex(0xc0c1c7))
-                        .on_click(move |_, _, _| crate::services::checkout::open_external(url))
+                        .on_click(move |_, _, _| crate::services::external::open_external(url))
                         .child(name)
                         .child(
                             svg()

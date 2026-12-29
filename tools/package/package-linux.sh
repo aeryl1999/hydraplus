@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Release build of Hydra for Linux:
-#   Hydra-Neo-<version>-<commit>-x86_64.AppImage   (linuxdeploy)
-#   Hydra-Neo-<version>-<commit>-amd64.deb         (dpkg-deb, dpkg-shlibdeps)
+# Release build of Hydra+ for Linux:
+#   hydraplus-<label>-x86_64.AppImage   (linuxdeploy; Steam Deck)
+#   hydraplus-<label>-amd64.deb         (dpkg-deb, dpkg-shlibdeps)
+#   PKGBUILD                            (CachyOS and Arch: repackages the deb)
+# <label> is <version>-beta-<commit> unless --label names another.
 #
 # Both carry the sidecars beside the executable, where Hydra looks for them
-# (current_exe's folder: usr/bin in the AppImage, /opt/hydra-neo in the deb);
+# (current_exe's folder: usr/bin in the AppImage, /opt/hydraplus in the deb);
 # paths below are in the repository: libhydra_torrent_bridge.so,
 # libhydra_overlay_vulkan.so and libhydra_overlay_gl.so (and their 32-bit
-# copies, *32.so), libhydra_save_stats.so, umu-run, 7zzs, legendary/ (legendary/linux/x64
+# copies, *32.so), umu-run, 7zzs, legendary/ (legendary/linux/x64
 # with resources/legendary's LICENSE and NOTICE.md) and epic/
 # (binaries/epic-prerequisite-runner/x64, and the umu-database map from
 # crates/hydra-epic/data with its license and notice). licenses/ holds the
@@ -27,7 +29,7 @@
 # FFmpeg privately and declares the remaining system libraries. Both need
 # the build machine's glibc or newer.
 #
-# Needs what README.md lists ("Building on Linux"), HYDRA_FFMPEG_PREFIX from
+# Needs what packaging/container/Containerfile installs, HYDRA_FFMPEG_PREFIX from
 # build-ffmpeg-linux.sh, Python 3, linuxdeploy for the AppImage
 # (set LINUXDEPLOY to its AppImage, or have linuxdeploy on PATH; this script
 # doesn't fetch it) and dpkg-dev for the deb. Legendary comes from
@@ -44,6 +46,8 @@
 # Usage: tools/package/package-linux.sh [--out <dir>] [--target <dir>]
 #          [--skip-build] [--skip-overlay-libraries] [--skip-legendary] [--debug] [--formats appimage,deb]
 #          [--deb-level <0-9>] [--licenses-html <path>]
+#          [--label <label>] [--revision <n>]
+#   --revision is the packages' revision: a higher one upgrades a lower one.
 #   --debug packages target/debug/hydra (build or not): for checking the
 #   packaging itself, never for sharing.
 set -euo pipefail
@@ -59,12 +63,16 @@ PROFILE=release
 FORMATS=appimage,deb
 DEB_LEVEL=9
 LICENSES_HTML=""
+LABEL=""
+REVISION=1
 OVERLAY_TARGETS=(x86_64-unknown-linux-gnu i686-unknown-linux-gnu)
 OVERLAY_LIBRARIES=(libhydra_overlay_vulkan libhydra_overlay_gl)
 OVERLAY_GLIBC=2.31
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT=$2; shift 2 ;;
+    --label) LABEL=$2; shift 2 ;;
+    --revision) REVISION=$2; shift 2 ;;
     --target) TARGET=$2; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --skip-overlay-libraries) SKIP_OVERLAY_LIBRARIES=1; shift ;;
@@ -129,6 +137,16 @@ CARGO_HOME_DIR=${CARGO_HOME:-$HOME_DIR/.cargo}
 RUSTUP_HOME_DIR=${RUSTUP_HOME:-$HOME_DIR/.rustup}
 
 if [ "$SKIP_BUILD" = 0 ]; then
+  # Built without these the app can't sign in or load the catalogue. As in
+  # tools/build-support/dotenv.rs, the environment wins over .env.
+  for key in MAIN_VITE_API_URL MAIN_VITE_AUTH_URL; do
+    if [ -n "${!key+set}" ]; then
+      value=${!key}
+    else
+      value=$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$REPO/.env" 2>/dev/null | head -n 1 | tr -d "\"'[:space:]" || true)
+    fi
+    [ -n "$value" ] || { echo "$key is not set: copy .env.example to .env, or set it in the environment" >&2; exit 1; }
+  done
   # The last matching prefix wins, so the general ones come first.
   remaps=("$HOME_DIR=/user" "$RUSTUP_HOME_DIR=/rustup" "$CARGO_HOME_DIR=/cargo"
     "$CARGO_HOME_DIR/git/checkouts=/cargo/git")
@@ -171,11 +189,13 @@ for target in "${OVERLAY_TARGETS[@]}"; do
   done
 done
 
-# the app's version: root VERSION file
-VERSION=$(tr -d '[:space:]' < "$REPO/VERSION")
-[ -n "$VERSION" ] || { echo "no version in $REPO/VERSION" >&2; exit 1; }
+# Hydra+'s own version names the packages; VERSION is the Hydra it is based on,
+# which the app still reports
+VERSION=$(tr -d '[:space:]' < "$REPO/HYDRAPLUS_VERSION")
+[ -n "$VERSION" ] || { echo "no version in $REPO/HYDRAPLUS_VERSION" >&2; exit 1; }
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo local)
-NAME="Hydra-Neo-$VERSION-$COMMIT"
+# a build that isn't a release is a beta
+NAME="hydraplus-${LABEL:-$VERSION-beta-$COMMIT}"
 WORK="$OUT/$NAME"
 rm -rf "$WORK"
 mkdir -p "$WORK"
@@ -183,15 +203,12 @@ mkdir -p "$WORK"
 # ---- the payload: what sits beside the executable in every format --------
 PAYLOAD="$WORK/payload"
 mkdir -p "$PAYLOAD"
-cp "$BIN" "$PAYLOAD/hydra"
+cp "$BIN" "$PAYLOAD/hydraplus"
 cp "$REPO/crates/hydra-torrent/bridge/prebuilt/x64-linux/lib/libhydra_torrent_bridge.so" "$PAYLOAD/"
 for name in "${OVERLAY_LIBRARIES[@]}"; do
   cp "$TARGET/${OVERLAY_TARGETS[0]}/$PROFILE/$name.so" "$PAYLOAD/$name.so"
   cp "$TARGET/${OVERLAY_TARGETS[1]}/$PROFILE/$name.so" "$PAYLOAD/${name}32.so"
 done
-# the save stats library: the version tools/save-stats.json pins, checked
-# against its hash
-python3 -I "$REPO/tools/save-stats.py" fetch --platform linux --out "$PAYLOAD"
 # umu-run and 7zzs are found beside the executable first
 cp "$REPO/binaries/umu/umu-run" "$REPO/binaries/7zzs" "$PAYLOAD/"
 # Hydra's license and notice (Apache 2.0, sections 4(a) and 4(d))
@@ -216,7 +233,7 @@ cp "$REPO/crates/hydra-gpui/assets/fonts/OFL.txt" "$PAYLOAD/licenses/OFL-NotoSan
 cp "$REPO/crates/hydra-gpui/assets/fonts/OFL-SpaceGrotesk.txt" "$PAYLOAD/licenses/"
 # the Rust crates' licenses (cargo-about with about.toml and about.hbs). CI
 # must have it; a local run without it only warns.
-# keep in sync with ABOUT_VERSION in .github/workflows/build.yml
+# keep in sync with packaging/container/Containerfile
 ABOUT_INSTALL="cargo install --locked cargo-about@0.9.3 --features cli"
 if [ -n "$LICENSES_HTML" ]; then
   cp "$LICENSES_HTML" "$PAYLOAD/licenses/THIRD-PARTY-RUST.html"
@@ -236,7 +253,7 @@ cp "$REPO/crates/hydra-epic/data/epic-umu-map.json" "$REPO/crates/hydra-epic/dat
 for lib in "${ffmpeg_libs[@]}"; do
   cp -a "$FFMPEG_PREFIX"/lib/lib"$lib".so.* "$PAYLOAD/lib/"
 done
-executables=(hydra umu-run 7zzs)
+executables=(hydraplus umu-run 7zzs)
 # Legendary and the Epic prerequisite runner, in legendary/ and epic/ beside
 # the executable, where Hydra looks for them
 if [ "$SKIP_LEGENDARY" = 0 ]; then
@@ -282,14 +299,14 @@ DESKTOP_COMMENT="Game launcher"
 desktop_file() { # $1 = Exec command
   cat <<DESKTOP
 [Desktop Entry]
-Name=Hydra
+Name=Hydra+
 Comment=$DESKTOP_COMMENT
 Exec=$1 %U
 Terminal=false
 Type=Application
-Icon=hydra-neo
-StartupWMClass=hydra-neo
-MimeType=x-scheme-handler/hydralauncher;
+Icon=hydraplus
+StartupWMClass=hydraplus
+MimeType=x-scheme-handler/hydraplus;x-scheme-handler/hydralauncher;
 Categories=Game;
 DESKTOP
 }
@@ -306,8 +323,8 @@ if want appimage; then
   mv "$APPDIR/usr/bin/libhydra_torrent_bridge.so" "$APPDIR/usr/lib/"
   mv "$APPDIR/usr/bin/lib/"* "$APPDIR/usr/lib/"
   rmdir "$APPDIR/usr/bin/lib"
-  desktop_file hydra > "$APPDIR/usr/share/applications/hydra-neo.desktop"
-  cp "$ICON" "$APPDIR/usr/share/icons/hicolor/256x256/apps/hydra-neo.png"
+  desktop_file hydraplus > "$APPDIR/usr/share/applications/hydraplus.desktop"
+  cp "$ICON" "$APPDIR/usr/share/icons/hicolor/256x256/apps/hydraplus.png"
 
   WEBKIT_LIBDIR=$(pkg-config --variable=libdir webkit2gtk-4.1)
   WEBKIT_HELPERS="$WEBKIT_LIBDIR/webkit2gtk-4.1"
@@ -323,7 +340,7 @@ if want appimage; then
 #!/bin/sh
 here=$(dirname "$(readlink -f "$0")")
 cd "$here/usr" || exit 1
-exec "$here/usr/bin/hydra" "$@"
+exec "$here/usr/bin/hydraplus" "$@"
 APPRUN
   chmod 755 "$WORK/AppRun"
 
@@ -351,13 +368,13 @@ APPRUN
     export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     "$LINUXDEPLOY" \
       --appdir "$APPDIR" \
-      --executable "$APPDIR/usr/bin/hydra" \
+      --executable "$APPDIR/usr/bin/hydraplus" \
       --library "$APPDIR/usr/lib/libhydra_torrent_bridge.so" \
       --deploy-deps-only "$BUNDLED_HELPERS" \
       --deploy-deps-only "$BUNDLED_HELPERS/injected-bundle" \
       --custom-apprun "$WORK/AppRun" \
-      --desktop-file "$APPDIR/usr/share/applications/hydra-neo.desktop" \
-      --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/hydra-neo.png" \
+      --desktop-file "$APPDIR/usr/share/applications/hydraplus.desktop" \
+      --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/hydraplus.png" \
       "${args[@]}" \
       --output appimage
   )
@@ -370,27 +387,27 @@ fi
 
 # ---- deb -------------------------------------------------------------------
 # The deb: the app in /opt/<product>, a /usr/bin link, the
-# desktop file with the hydralauncher:// handler (category Game) and the
+# desktop file with the hydraplus:// handler (category Game) and the
 # hicolor icon; its after-install script refreshes the desktop database.
 if want deb; then
   DEB_ROOT="$WORK/deb"
-  PREFIX=/opt/hydra-neo
+  PREFIX=/opt/hydraplus
   mkdir -p "$DEB_ROOT/opt" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share/applications" \
     "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps" "$DEB_ROOT/DEBIAN"
   cp -a "$PAYLOAD" "$DEB_ROOT$PREFIX"
   # shellcheck disable=SC2016
-  patchelf --set-rpath '$ORIGIN:$ORIGIN/lib' "$DEB_ROOT$PREFIX/hydra"
-  ln -s "$PREFIX/hydra" "$DEB_ROOT/usr/bin/hydra-neo"
-  desktop_file "$PREFIX/hydra" > "$DEB_ROOT/usr/share/applications/hydra-neo.desktop"
-  cp "$ICON" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/hydra-neo.png"
-  chmod 644 "$DEB_ROOT/usr/share/applications/hydra-neo.desktop" \
-    "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/hydra-neo.png"
+  patchelf --set-rpath '$ORIGIN:$ORIGIN/lib' "$DEB_ROOT$PREFIX/hydraplus"
+  ln -s "$PREFIX/hydraplus" "$DEB_ROOT/usr/bin/hydraplus"
+  desktop_file "$PREFIX/hydraplus" > "$DEB_ROOT/usr/share/applications/hydraplus.desktop"
+  cp "$ICON" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/hydraplus.png"
+  chmod 644 "$DEB_ROOT/usr/share/applications/hydraplus.desktop" \
+    "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/hydraplus.png"
   find "$DEB_ROOT" -type d -exec chmod 755 {} +
 
   SHLIBS="$WORK/shlibdeps"
   mkdir -p "$SHLIBS/debian"
-  printf 'Source: hydra-neo\n\nPackage: hydra-neo\nArchitecture: amd64\n' > "$SHLIBS/debian/control"
-  shlib_args=(-e"$DEB_ROOT$PREFIX/hydra" -e"$DEB_ROOT$PREFIX/libhydra_torrent_bridge.so")
+  printf 'Source: hydraplus\n\nPackage: hydraplus\nArchitecture: amd64\n' > "$SHLIBS/debian/control"
+  shlib_args=(-e"$DEB_ROOT$PREFIX/hydraplus" -e"$DEB_ROOT$PREFIX/libhydra_torrent_bridge.so")
   for file in "$DEB_ROOT$PREFIX"/lib/*.so.*; do
     [ -L "$file" ] || shlib_args+=(-e"$file")
   done
@@ -400,24 +417,23 @@ if want deb; then
   [ -n "$depends" ] || { cat "$WORK/shlibdeps.log" >&2; echo "dpkg-shlibdeps found no Depends" >&2; exit 1; }
   installed_size=$(du -sk --exclude=DEBIAN "$DEB_ROOT" | cut -f1)
   cat > "$DEB_ROOT/DEBIAN/control" <<CONTROL
-Package: hydra-neo
-Version: $VERSION
+Package: hydraplus
+Version: $VERSION-$REVISION
 Architecture: amd64
-Maintainer: Los Broxas
+Maintainer: Hydra+ contributors
 Installed-Size: $installed_size
 Depends: $depends
 Recommends: python3 (>= 3.10), xdg-utils
 Section: games
 Priority: optional
-Homepage: https://hydralauncher.gg
-Description: Hydra game launcher
- The native build of the Hydra launcher (Rust and GPUI).
+Description: Hydra+ game launcher
+ A Hydra Launcher fork without Hydra Cloud or usage analytics.
 CONTROL
   for script in postinst postrm; do
     cat > "$DEB_ROOT/DEBIAN/$script" <<'SCRIPT'
 #!/bin/sh
 set -e
-# the hydralauncher:// handler and the icon (dpkg triggers do this too when
+# the link handler and the icon (dpkg triggers do this too when
 # desktop-file-utils and the icon theme are installed)
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q /usr/share/applications || true
@@ -432,6 +448,9 @@ SCRIPT
   DEB="$NAME-amd64.deb"
   # xz at level $DEB_LEVEL (default 9; dpkg-deb's own default is 6)
   dpkg-deb --root-owner-group -Zxz -z"$DEB_LEVEL" --build "$DEB_ROOT" "$OUT/$DEB" >/dev/null
+  # the PKGBUILD that turns this deb into a pacman package
+  sed -e "s|@VERSION@|$VERSION|" -e "s|@REVISION@|$REVISION|" -e "s|@DEB@|$DEB|" -e "s|@SHA256@|$(sha256sum "$OUT/$DEB" | cut -d' ' -f1)|" \
+    "$REPO/packaging/aur/PKGBUILD" > "$OUT/PKGBUILD"
   results+=("$OUT/$DEB ($(du -m "$OUT/$DEB" | cut -f1) MB; Depends: $depends)")
 fi
 

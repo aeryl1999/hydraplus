@@ -2106,7 +2106,7 @@ impl Render for WhatsNew {
             .text_color(hex(theme::BODY))
             .on_click({
                 let url = url.clone();
-                move |_, _, _| crate::services::checkout::open_external(&url)
+                move |_, _, _| crate::services::external::open_external(&url)
             })
             .child(tr("whats_new.read_more"))
             .child(
@@ -2177,7 +2177,7 @@ impl Render for WhatsNew {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.opacity(0.75))
-            .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+            .on_click(move |_, _, _| crate::services::external::open_external(&url))
             .child(
                 svg()
                     .path(icon("link-external"))

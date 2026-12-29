@@ -186,8 +186,7 @@ mod imp {
 
     /// A ready share passes; a pending one asks for the screenshot reason
     /// too; a failed one prompts again and waits up to 1.5s for the answer.
-    /// The blocker comes with its telemetry detail (`share_<failure|state>`).
-    pub fn share_blocker(game_key: &str) -> Option<(Blocker, String)> {
+    pub fn share_blocker(game_key: &str) -> Option<Blocker> {
         if !is_capture_backend() {
             return None;
         }
@@ -219,17 +218,12 @@ mod imp {
         log::debug!(
             "Screenshot hotkey ignored: window share not granted ({game_key}, {state:?}, {failure:?})"
         );
-        let detail = match failure {
-            Some(failure) => format!("share_{}", failure.as_str()),
-            None => format!("share_{}", format!("{state:?}").to_lowercase()),
-        };
         // WAYLAND_SHARE_FAILURES
-        let blocker = match failure {
+        Some(match failure {
             Some(Failure::PortalUnavailable) => Blocker::Failed("share_unavailable"),
             Some(Failure::CaptureError) => Blocker::Failed("window_capture_failed"),
             Some(Failure::ShareCancelled) | None => Blocker::Pending,
-        };
-        Some((blocker, detail))
+        })
     }
 
     pub fn is_ready(game_key: &str) -> bool {

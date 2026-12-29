@@ -1934,7 +1934,7 @@ impl SettingsPage {
                     }
                 }
             }
-            ("firmware", "link") => crate::services::checkout::open_external(&firmware_guide_url(
+            ("firmware", "link") => crate::services::external::open_external(&firmware_guide_url(
                 &self.detail_target(),
                 app::i18n().language(),
             )),
@@ -1952,7 +1952,7 @@ impl SettingsPage {
                 }
             }
             ("trophy_key", "link") => {
-                crate::services::checkout::open_external(hydra_emulators::shadps4::QUICK_START_URL)
+                crate::services::external::open_external(hydra_emulators::shadps4::QUICK_START_URL)
             }
             ("cores", "link") => self.reset_cores_dir(cx),
             _ => {}

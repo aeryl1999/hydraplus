@@ -543,7 +543,6 @@ impl ProfilePage {
             return;
         }
         if !app::session(cx).read(cx).has_subscription {
-            crate::hydra_cloud::show("customization");
             return;
         }
         let has_banner = self

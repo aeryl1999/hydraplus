@@ -25,7 +25,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::App;
-use hydra_analytics::{Event, RuntimeInstallFailure, RuntimeInstallTrigger};
 use hydra_db::keys;
 
 use crate::app::{self, tr};
@@ -58,9 +57,6 @@ const DEV_MISSING: &str = "HYDRA_DEV_WEBVIEW2_MISSING";
 static INSTALLING: Mutex<bool> = Mutex::new(false);
 /// The runtime was found (it doesn't go away while the app runs).
 static FOUND: AtomicBool = AtomicBool::new(false);
-/// The failures analytics heard of in this run, each once (a missing
-/// runtime fails every hidden Steam read).
-static REPORTED: Mutex<Vec<(&'static str, Option<u32>, bool)>> = Mutex::new(Vec::new());
 /// `HYDRA_DEV_WEBVIEW2_MISSING`: an install succeeded in this run.
 static DEV_INSTALLED: AtomicBool = AtomicBool::new(false);
 /// An install ran in this run (the startup one then doesn't).
@@ -121,7 +117,7 @@ pub fn start() {
             if let Err(error) = db.put(keys::WEBVIEW2_AUTO_INSTALL, &version) {
                 log::warn!("WebView2: storing the install attempt: {error}");
             }
-            begin(RuntimeInstallTrigger::Startup);
+            begin();
         });
     if let Err(error) = spawned {
         log::error!("WebView2: the startup check didn't start: {error}");
@@ -160,12 +156,12 @@ pub fn when_ready(
     });
     show_installing(cx);
     if !running {
-        begin(RuntimeInstallTrigger::User);
+        begin();
     }
 }
 
 /// Starts an install on a thread of its own, unless one is running.
-fn begin(trigger: RuntimeInstallTrigger) {
+fn begin() {
     {
         let Ok(mut running) = INSTALLING.lock() else {
             return;
@@ -179,7 +175,6 @@ fn begin(trigger: RuntimeInstallTrigger) {
     let spawned = std::thread::Builder::new()
         .name("webview2-install".into())
         .spawn(move || {
-            let started = Instant::now();
             let result = match install() {
                 // the bootstrapper ran: the runtime being there decides, not
                 // its exit code (it exited with 0x80040C28 on a PC that
@@ -199,16 +194,6 @@ fn begin(trigger: RuntimeInstallTrigger) {
             match result {
                 Ok(()) => log::info!("WebView2: installed the runtime"),
                 Err(failure) => log::warn!("WebView2: the install failed: {failure:?}"),
-            }
-            if let Some(failure) = match result {
-                Ok(()) => Some(None),
-                Err(failure) => failure.reported().map(Some),
-            } {
-                hydra_analytics::track(Event::WebviewRuntimeInstall {
-                    trigger,
-                    failure,
-                    seconds: started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32,
-                });
             }
             // the waiting pages are on the UI thread, up once the app runs
             while !crate::ui_thread::ready() {
@@ -254,21 +239,6 @@ enum Failure {
     Timeout,
     /// The bootstrapper ended well but the runtime still isn't there.
     StillMissing,
-}
-
-impl Failure {
-    /// What analytics hears (a test run reports nothing).
-    fn reported(self) -> Option<RuntimeInstallFailure> {
-        Some(match self {
-            Failure::Blocked => return None,
-            Failure::Download => RuntimeInstallFailure::Download,
-            Failure::Signature => RuntimeInstallFailure::Signature,
-            Failure::Launch => RuntimeInstallFailure::Launch,
-            Failure::Exit(code) => RuntimeInstallFailure::Exit(code),
-            Failure::Timeout => RuntimeInstallFailure::Timeout,
-            Failure::StillMissing => RuntimeInstallFailure::StillMissing,
-        })
-    }
 }
 
 /// Downloads the bootstrapper, checks its signature and runs it silently.
@@ -409,7 +379,7 @@ fn show_failed(cx: &mut App) {
                 action: Some(hydra_bp_data::toast::ToastAction {
                     label: tr("app.webview2_download").to_string(),
                     on_click: crate::big_picture::nav::Handler::new(|_, _| {
-                        crate::services::checkout::open_external(BOOTSTRAPPER_URL)
+                        crate::services::external::open_external(BOOTSTRAPPER_URL)
                     }),
                 }),
                 ..Default::default()
@@ -425,32 +395,10 @@ fn show_failed(cx: &mut App) {
             tr("app.webview2_download"),
             tr("app.webview2_close"),
             false,
-            |_, _| crate::services::checkout::open_external(BOOTSTRAPPER_URL),
+            |_, _| crate::services::external::open_external(BOOTSTRAPPER_URL),
         ),
         cx,
     );
-}
-
-/// A webview couldn't be built: analytics hears where and its HRESULT, once
-/// per run for each. Returns the HRESULT, for the error message.
-pub fn report_failure(surface: &'static str, error: &str) -> Option<u32> {
-    let code = hresult(error);
-    let missing = error == MISSING;
-    let first = REPORTED.lock().is_ok_and(|mut reported| {
-        let key = (surface, code, missing);
-        !reported.contains(&key) && {
-            reported.push(key);
-            true
-        }
-    });
-    if first {
-        hydra_analytics::track(Event::WebviewFailed {
-            surface,
-            hresult: code,
-            missing,
-        });
-    }
-    code
 }
 
 /// The HRESULT in a wry error (`... code: HRESULT(0x80070002), ...`).

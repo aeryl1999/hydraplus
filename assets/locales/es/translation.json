@@ -1776,7 +1776,7 @@
     "game_no_saves_found": "No encontramos ninguna partida guardada de este juego en tus tarjetas de memoria.",
     "game_no_emulator_saves_found": "No encontramos ninguna partida de este juego en la ubicación de guardado del emulador.",
     "game_no_memcards_title": "No se añadieron tarjetas de memoria",
-    "game_no_memcards_description": "Aún no añadiste ninguna tarjeta de memoria. Añade una para encontrar las partidas de este juego y hacerles una copia de seguridad en la nube.",
+    "game_no_memcards_description": "Aún no añadiste ninguna tarjeta de memoria. Añade una para encontrar las partidas de este juego.",
     "game_add_memory_card": "Añadir una tarjeta de memoria",
     "cloud_subscription_required": "Se requiere una suscripción a Hydra Cloud para hacer copias de seguridad y restaurar partidas del emulador.",
     "no_cloud_saves": "Aún no hay partidas en la nube. Haz una copia de seguridad de una partida desde la sección Tarjetas de memoria de arriba.",
@@ -2714,7 +2714,7 @@
     "step2_heading": "Escanea tus propias ROMs",
     "step2_body": "Indícanos las carpetas donde guardas tus juegos, eso es todo. Tus archivos permanecen en tu equipo.",
     "step3_heading": "Inicia, juega, sincroniza",
-    "step3_body": "Hydra Classics funciona con una amplia variedad de emuladores. Inicia cualquier juego emparejado con un clic. Los miembros de Hydra Cloud pueden hacer copias de seguridad de sus partidas guardadas de forma segura, en todos los emuladores compatibles, en cualquier dispositivo.",
+    "step3_body": "Hydra Classics funciona con una amplia variedad de emuladores. Inicia cualquier juego emparejado con un clic.",
     "next": "Siguiente",
     "explore": "Explorar",
     "dont_show_again": "No mostrar de nuevo"

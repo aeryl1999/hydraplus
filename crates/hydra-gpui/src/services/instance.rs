@@ -13,7 +13,7 @@ fn socket_name(user_data: &Path) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     user_data.to_string_lossy().to_lowercase().hash(&mut hasher);
-    format!("hydra-native-{:016x}.sock", hasher.finish())
+    format!("hydraplus-{:016x}.sock", hasher.finish())
 }
 
 pub enum Lock {

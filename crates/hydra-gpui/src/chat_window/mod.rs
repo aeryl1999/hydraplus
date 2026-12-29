@@ -442,7 +442,6 @@ fn create(activate: bool, cx: &mut App) {
             FOCUS.with(|f| *f.borrow_mut() = (false, None, Vec::new()));
             true
         });
-        crate::services::analytics::watch(window, "window.chat", cx);
         cx.new(|cx| {
             cx.observe_window_activation(window, |_, window, _| {
                 if window.is_window_active() {

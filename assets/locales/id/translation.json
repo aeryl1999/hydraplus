@@ -1306,7 +1306,7 @@
     "game_no_saves_title": "Tidak ada save yang ditemukan",
     "game_no_saves_found": "Kami tidak menemukan save apa pun untuk game ini di kartu memori kamu.",
     "game_no_memcards_title": "Tidak ada kartu memori yang ditambahkan",
-    "game_no_memcards_description": "Kamu belum menambahkan kartu memori apa pun. Tambahkan satu untuk menemukan save game ini dan mencadangkannya ke cloud.",
+    "game_no_memcards_description": "Kamu belum menambahkan kartu memori apa pun. Tambahkan satu untuk menemukan save game ini.",
     "game_add_memory_card": "Tambahkan kartu memori",
     "cloud_subscription_required": "Langganan Hydra Cloud diperlukan untuk mencadangkan dan memulihkan save emulator.",
     "no_cloud_saves": "Belum ada cloud save. Cadangkan save dari bagian Kartu memori di atas.",
@@ -1509,7 +1509,7 @@
     "step2_heading": "Bawa ROM kamu sendiri",
     "step2_body": "Hydra tidak menampung, mengunduh, atau mendistribusikan ROM atau file BIOS. Cukup arahkan kami ke folder tempat kamu menyimpan game kamu, itu saja. File kamu tetap di mesin kamu.",
     "step3_heading": "Luncurkan, mainkan, sinkronkan",
-    "step3_body": "Hydra Klasik bekerja dengan DuckStation, PCSX2, dan RPCS3. Luncurkan game apa pun yang cocok hanya dengan sekali klik. Pemain PS2 di Hydra Cloud bahkan bisa mencadangkan kartu memori di berbagai perangkat.",
+    "step3_body": "Hydra Klasik bekerja dengan DuckStation, PCSX2, dan RPCS3. Luncurkan game apa pun yang cocok hanya dengan sekali klik.",
     "next": "Berikutnya",
     "explore": "Jelajahi",
     "dont_show_again": "Jangan tampilkan lagi"

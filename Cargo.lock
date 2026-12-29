@@ -678,6 +678,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bit-set"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56d87354e4229f54a44f7bf2435906a4656dba36026ab6eaca629a2c436a691c"
+dependencies = [
+ "bit-vec 0.10.2",
+]
+
+[[package]]
 name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -688,6 +697,16 @@ name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+
+[[package]]
+name = "bit-vec"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
+dependencies = [
+ "borsh",
+ "serde",
+]
 
 [[package]]
 name = "bitflags"
@@ -808,6 +827,30 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "borsh"
+version = "1.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a1f4a482976d8fcdf7c3077aace5d52caadd1a736cd79dbceeb339a934c6706"
+dependencies = [
+ "borsh-derive",
+ "bytes",
+ "cfg_aliases",
+]
+
+[[package]]
+name = "borsh-derive"
+version = "1.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1a69e8200f49ed7aa75b19107fae0a78aaf87356cb2383f959e4933a22f44c5"
+dependencies = [
+ "once_cell",
+ "proc-macro-crate 3.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -3651,20 +3694,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hydra-analytics"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "hydra-anim"
 version = "0.1.0"
 dependencies = [
@@ -3728,12 +3757,13 @@ dependencies = [
  "filetime",
  "globetter",
  "globset",
- "hydra-analytics",
  "hydra-core",
  "hydra-db",
  "indexmap",
  "known-folders",
+ "libc",
  "log",
+ "proptest",
  "rayon",
  "reqwest",
  "rustls",
@@ -3748,6 +3778,7 @@ dependencies = [
  "walkdir",
  "windows-sys 0.61.2",
  "winreg",
+ "zstd",
 ]
 
 [[package]]
@@ -3794,6 +3825,7 @@ name = "hydra-db"
 version = "0.1.0"
 dependencies = [
  "log",
+ "proptest",
  "rusty-leveldb",
  "serde",
  "serde_json",
@@ -3811,6 +3843,7 @@ dependencies = [
  "hydra-core",
  "hydra-db",
  "log",
+ "proptest",
  "regex",
  "reqwest",
  "rquickjs",
@@ -3847,6 +3880,7 @@ dependencies = [
  "log",
  "md-5",
  "num-bigint",
+ "proptest",
  "regex",
  "reqwest",
  "serde",
@@ -3910,7 +3944,6 @@ dependencies = [
  "gpui_ce_wgpu",
  "gpui_ce_windows",
  "gtk",
- "hydra-analytics",
  "hydra-anim",
  "hydra-archive",
  "hydra-bp-data",
@@ -3929,7 +3962,6 @@ dependencies = [
  "hydra-store",
  "hydra-theme",
  "hydra-torrent",
- "hydra-update",
  "icu_collator",
  "if-addrs",
  "image",
@@ -3937,10 +3969,10 @@ dependencies = [
  "interprocess",
  "ksni",
  "libc",
- "libloading 0.8.9",
  "log",
  "lyon",
  "notify-rust",
+ "proptest",
  "pulldown-cmark",
  "raw-window-handle",
  "reqwest",
@@ -3966,7 +3998,6 @@ dependencies = [
  "windows-sys 0.61.2",
  "winreg",
  "wry",
- "x11rb",
  "zbus 5.19.0",
  "zip",
 ]
@@ -3980,6 +4011,7 @@ dependencies = [
  "icu_decimal",
  "icu_locale_core",
  "icu_plurals",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -3995,6 +4027,7 @@ dependencies = [
  "hydra-overlay-host",
  "libc",
  "log",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",
@@ -4147,26 +4180,6 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "hydra-update"
-version = "0.1.0"
-dependencies = [
- "base64",
- "chrono",
- "hydra-core",
- "libc",
- "log",
- "reqwest",
- "ring",
- "semver",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2 0.10.9",
- "windows-sys 0.61.2",
- "zip",
 ]
 
 [[package]]
@@ -4518,7 +4531,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
 dependencies = [
  "byteorder-lite",
- "quick-error",
+ "quick-error 2.0.1",
 ]
 
 [[package]]
@@ -6664,6 +6677,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bit-set 0.11.1",
+ "bit-vec 0.10.2",
+ "bitflags 2.13.2",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand 0.10.3",
+ "rand_xorshift",
+ "regex-syntax",
+ "rusty-fork",
+ "tempfile",
+ "unarray",
+]
+
+[[package]]
 name = "prost"
 version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6709,6 +6742,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "quick-error"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
 
 [[package]]
 name = "quick-error"
@@ -6827,6 +6866,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "range-alloc"
@@ -7273,6 +7321,18 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty-fork"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
+dependencies = [
+ "fnv",
+ "quick-error 1.2.3",
+ "tempfile",
+ "wait-timeout",
+]
 
 [[package]]
 name = "rusty-leveldb"
@@ -8744,6 +8804,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8989,6 +9055,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
+ "libc",
+]
+
+[[package]]
+name = "wait-timeout"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
+dependencies = [
  "libc",
 ]
 

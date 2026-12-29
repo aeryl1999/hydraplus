@@ -623,7 +623,6 @@ fn show(key: String, data: Data, cx: &mut App) {
             OPEN.with(|o| o.borrow_mut().take());
             true
         });
-        crate::services::analytics::watch(window, "window.game_launcher", cx);
         // no title bar to hold it, but window lists show it
         #[cfg(target_os = "linux")]
         window.set_window_title(&data.title);

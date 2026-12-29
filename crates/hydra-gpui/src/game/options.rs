@@ -119,8 +119,7 @@ fn cloud_availability(shop: &str, object_id: &str) -> CategoryAvailability {
     }
 }
 
-/// Picking a category: hidden cloud categories can't be picked, and Hydra
-/// Cloud needs an active subscription (else the Hydra Cloud paywall).
+/// Picking a category: hidden cloud categories can't be picked.
 fn allow_category(shop: &str, object_id: &str, category: &str) -> bool {
     if category != "hydra_cloud" && category != EMULATION_SAVES_CATEGORY {
         return true;
@@ -136,11 +135,7 @@ fn allow_category(shop: &str, object_id: &str, category: &str) -> bool {
     }
     match availability.access {
         AccessAction::Open => true,
-        AccessAction::Paywall => {
-            crate::hydra_cloud::show("backup");
-            false
-        }
-        AccessAction::SignIn => false,
+        AccessAction::Paywall | AccessAction::SignIn => false,
     }
 }
 
@@ -163,6 +158,9 @@ fn categories(shop: &str, object_id: &str) -> Vec<(&'static str, &'static str, S
         "image",
         tr("game_details.settings_category_customization"),
     ));
+    if crate::saves::supports(shop) {
+        list.push(("saves", "history", tr("saves.title")));
+    }
     // the cloud categories (both Hydra Cloud categories are labelled
     // "Hydra Cloud": a game never has both)
     for id in visibility::cloud_categories(cloud_availability(shop, object_id)) {
@@ -200,12 +198,20 @@ fn categories(shop: &str, object_id: &str) -> Vec<(&'static str, &'static str, S
 }
 
 #[cfg(target_os = "linux")]
-fn sync_steam_overlay(cx: &mut Context<GamePage>) {
-    use hydra_launch::overlay::steam_options::{Outcome, sync};
+fn sync_steam_overlay(key: String, cx: &mut Context<GamePage>) {
+    use hydra_launch::overlay::steam_options::{Outcome, preload_taken, sync};
     let db = app::db();
-    let outcome = cx.background_spawn(async move { sync(&db) });
+    let synced = cx.background_spawn(async move {
+        let taken = key
+            .strip_prefix("steam:")
+            .is_some_and(|app_id| preload_taken(&db, app_id));
+        (sync(&db), taken)
+    });
     cx.spawn(async move |_, cx| {
-        if outcome.await == Outcome::WaitingForSteam {
+        let (outcome, taken) = synced.await;
+        if taken {
+            cx.update(|cx| toast::warning(tr("game_details.overlay_preload_taken"), cx));
+        } else if outcome == Outcome::WaitingForSteam {
             cx.update(|cx| toast::warning(tr("game_details.overlay_close_steam"), cx));
         }
     })
@@ -533,7 +539,7 @@ impl GamePage {
             game.insert("overlayEnabled".into(), json!(enabled));
         });
         #[cfg(target_os = "linux")]
-        sync_steam_overlay(cx);
+        sync_steam_overlay(k, cx);
         cx.notify();
     }
 
@@ -1366,6 +1372,7 @@ impl GamePage {
             "compatibility" => {
                 super::compat::panel(&o.shop, &o.object_id, &o.prefix_text, window, cx)
             }
+            "saves" => crate::saves::game_panel(&o.shop, &o.object_id, cx),
             // Epic Games cloud saves
             "epic_cloud" => {
                 let running = crate::services::games::is_running(&key(&o.shop, &o.object_id), cx);

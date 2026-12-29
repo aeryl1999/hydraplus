@@ -21,7 +21,7 @@ use crate::assets::icon;
 use crate::components::checkbox::checkbox;
 use crate::components::text_field::{FieldTheme, password_field, text_state};
 use crate::components::{ButtonTheme, button, toast};
-use crate::services::checkout::open_external;
+use crate::services::external::open_external;
 use crate::services::prefs;
 use crate::theme::{self, Tween, ease, hex, white};
 use crate::ui_thread;

@@ -148,16 +148,12 @@ impl Timer {
 
 /// No game resolved: the failure toast, when there is one to show.
 fn report_unresolved(
-    service: &Service,
     source: TriggerSource,
     candidates: &[foreground::Candidate],
     window: Option<&ForegroundWindow>,
     toast_enabled: bool,
 ) {
     let failure = foreground::unresolved_failure(source, candidates, window);
-    if !candidates.is_empty() {
-        service.record("capture", "ignored", Some("no_foreground_game"));
-    }
     if let (Some((kind, title)), true) = (failure, toast_enabled) {
         show_failure(kind, title);
     }
@@ -192,7 +188,6 @@ fn grab_screenshot(service: &Service, source: TriggerSource, started: Instant) -
             foreground,
         } => {
             report_unresolved(
-                service,
                 source,
                 &candidates,
                 foreground.as_ref(),
@@ -339,13 +334,11 @@ fn grab_resolved(
     let captured_at = super::now_ms();
     let owner_id = service.owner_id();
 
-    // the failure, recorded as `<stage>_<error name>`
-    let fail = |stage: &str, message: &str, error_name: &str, kind: &'static str| {
+    let fail = |stage: &str, message: &str, kind: &'static str| {
         log::error!(
             "Failed to capture a manual screenshot ({}, {stage}): {message}",
             target.game_key
         );
-        service.record("capture", "failed", Some(&format!("{stage}_{error_name}")));
         show_failure(kind, Some(game_title.clone()));
     };
 
@@ -366,8 +359,7 @@ fn grab_resolved(
         } else {
             match super::wayland::share_blocker(&target.game_key) {
                 None => Some(super::wayland::grab_frame(&target.game_key)),
-                Some((blocker, detail)) => {
-                    service.record("capture", "ignored", Some(&detail));
+                Some(blocker) => {
                     match blocker {
                         super::wayland::Blocker::Pending => {
                             feedback::show_toast("share_pending", &game_title)
@@ -396,7 +388,6 @@ fn grab_resolved(
                     "Screenshot capture: no XWayland window for {}",
                     target.game_key
                 );
-                service.record("capture", "ignored", Some("share_failed"));
                 show_failure("share_unavailable", Some(game_title.clone()));
                 return None;
             }
@@ -407,16 +398,7 @@ fn grab_resolved(
     let frame = match frame {
         Ok(frame) => frame,
         Err(error) => {
-            let name = match error {
-                CaptureError::Blank => "BlankScreenshotFrameError",
-                CaptureError::Failed(_) => "Error",
-            };
-            fail(
-                "frame",
-                &error.to_string(),
-                name,
-                frame_failure_kind(&error),
-            );
+            fail("frame", &error.to_string(), frame_failure_kind(&error));
             return None;
         }
     };
@@ -436,7 +418,7 @@ fn grab_resolved(
     ) {
         Ok(images) => images,
         Err(error) => {
-            fail("encode", &error, "Error", "save_failed");
+            fail("encode", &error, "save_failed");
             return None;
         }
     };
@@ -583,8 +565,6 @@ fn save(service: &Service, request: SaveRequest, mut timer: Timer) {
             "Failed to capture a manual screenshot ({}, {stage}): {message}",
             target.game_key
         );
-        // Node file system errors are named "Error"
-        service.record("capture", "failed", Some(&format!("{stage}_Error")));
         show_failure(kind, Some(game_title.clone()));
     };
 
@@ -635,7 +615,6 @@ fn save(service: &Service, request: SaveRequest, mut timer: Timer) {
         remove_preview(preview_path.as_deref());
         return;
     }
-    service.record("capture", "saved", Some(source.as_str()));
     // the captured toast
     feedback::show_toast(
         if owner_id.is_some() {

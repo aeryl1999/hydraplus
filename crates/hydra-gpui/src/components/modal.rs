@@ -1064,7 +1064,7 @@ impl Render for Dialogs {
                         .id("confirm-link")
                         .cursor_pointer()
                         .hover(|s| s.underline())
-                        .on_click(move |_, _, _| crate::services::checkout::open_external(url))
+                        .on_click(move |_, _, _| crate::services::external::open_external(url))
                         .child(label),
                 )
         });

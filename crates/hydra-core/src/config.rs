@@ -7,7 +7,6 @@ use std::sync::OnceLock;
 const BUILT_API_URL: &str = env!("HYDRA_BUILD_MAIN_VITE_API_URL");
 const STAGING_API_URL: &str = "https://api-staging.hydralauncher.gg";
 const STAGING_AUTH_URL: &str = "https://auth-staging.hydralauncher.gg";
-const STAGING_CHECKOUT_URL: &str = "https://checkout-staging.hydralauncher.gg";
 const STAGING_WEB_URL: &str = "https://staging.hydralauncher.gg";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,14 +87,6 @@ pub fn auth_url() -> String {
         "MAIN_VITE_AUTH_URL",
         env!("HYDRA_BUILD_MAIN_VITE_AUTH_URL"),
         STAGING_AUTH_URL,
-    )
-}
-
-pub fn checkout_url() -> String {
-    service_url(
-        "MAIN_VITE_CHECKOUT_URL",
-        env!("HYDRA_BUILD_MAIN_VITE_CHECKOUT_URL"),
-        STAGING_CHECKOUT_URL,
     )
 }
 

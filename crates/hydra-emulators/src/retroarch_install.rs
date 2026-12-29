@@ -27,6 +27,7 @@ fn archive_option(
         channel: None,
         download_url: Some(url),
         file_name: Some("RetroArch.7z".into()),
+        sha256: None,
         version,
         html_url: None,
         link_url: None,

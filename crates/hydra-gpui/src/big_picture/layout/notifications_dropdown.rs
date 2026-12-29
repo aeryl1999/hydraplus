@@ -33,7 +33,6 @@ const SCROLL_ID: &str = "sidebar-notifications-dropdown-scroll";
 /// The fetch's filter and page size.
 const FETCH_FILTER: &str = "all";
 const FETCH_TAKE: u32 = 20;
-const CLOUD_GIFT_RECEIVED_NOTIFICATION: &str = "CLOUD_GIFT_RECEIVED";
 /// The main and secondary text colours.
 const TEXT_MAIN: u32 = 0xcecece;
 const TEXT_SECONDARY: u32 = 0x838383;
@@ -175,22 +174,6 @@ fn content(n: &Merged) -> (String, String) {
             ),
             format!("{} upvotes on your reply.", or("upvoteCount", "1")),
         ),
-        CLOUD_GIFT_RECEIVED_NOTIFICATION => {
-            let months = var("durationMonths").and_then(|m| m.parse::<f64>().ok());
-            let title = match months {
-                Some(months) => crate::app::tr_count(
-                    "notifications_page.cloud_gift_received_title",
-                    months,
-                    &[],
-                ),
-                None => crate::app::tr("notifications_page.cloud_gift_received_title"),
-            };
-            let description = crate::app::tr_with(
-                "notifications_page.cloud_gift_received_description",
-                &[("displayName", or("buyerDisplayName", "").as_str().into())],
-            );
-            (title.to_string(), description.to_string())
-        }
         "SOUVENIR_LIKE" => {
             let likes = var("likeCount")
                 .and_then(|c| c.parse::<f64>().ok())
@@ -517,8 +500,7 @@ impl BigPicture {
         }
     }
 
-    /// Opens a notification: a cloud gift opens the gift modal, the rest
-    /// navigate.
+    /// Opens a notification: navigates to its target.
     fn notifications_open_item(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(n) = self
             .sidebar
@@ -531,17 +513,6 @@ impl BigPicture {
         };
         if !n.read {
             self.notifications_mark_read(&n, cx);
-        }
-        // a cloud gift: the gift modal (the main app's, drawn in this
-        // window), then close
-        if n.source == Source::Api
-            && n.kind() == hydra_core::checkout::GIFT_NOTIFICATION
-            && hydra_core::checkout::gift_id_of(&n.value).is_some()
-        {
-            let value = n.value.clone();
-            cx.defer(move |cx| crate::cloud_gift::open_from_notification(&value, cx));
-            self.notifications_close(window, cx);
-            return;
         }
         let url = if content_enabled(&n) {
             notification_url(&n)
@@ -725,15 +696,6 @@ impl BigPicture {
         };
         let mut items = Vec::new();
         let url = notification_url(n);
-        if n.source == Source::Local && n.kind() == "UPDATE_AVAILABLE" {
-            items.push(
-                ContextMenuItem::new("update-now", "Update Now")
-                    .icon("check-circle", 18.)
-                    .on_select(Handler::new(|_, cx| {
-                        crate::services::app_update::restart(cx)
-                    })),
-            );
-        }
         if url.is_some()
             && n.source == Source::Local
             && matches!(n.kind(), "DOWNLOAD_COMPLETE" | "EXTRACTION_COMPLETE")

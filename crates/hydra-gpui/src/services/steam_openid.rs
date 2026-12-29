@@ -105,11 +105,10 @@ pub fn open(authorization_url: &str, cx: &mut App) {
     });
     let url = authorization_url.to_string();
     let spec = Spec {
-        title: "Hydra".into(),
+        title: "Hydra+".into(),
         size: (600.0, 800.0),
         hidden: false,
         overlay: false,
-        screen: Some("window.steam_sign_in"),
         surface: "steam_sign_in",
         profile: profile_dir(),
         // the user closed it: the flow is over

@@ -683,7 +683,7 @@ impl SettingsPage {
                             .px(px(20.))
                             .py(px(16.))
                             .cursor_pointer()
-                            .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+                            .on_click(move |_, _, _| crate::services::external::open_external(&url))
                             .child(label)
                             .child(ext),
                         group,
@@ -716,7 +716,7 @@ impl SettingsPage {
                 .gap(px(16.))
                 .on_click(move |_, _, _| {
                     if let Some(url) = &open {
-                        crate::services::checkout::open_external(url);
+                        crate::services::external::open_external(url);
                     }
                 })
                 .child(badge(glyph(glyph_name)))
@@ -848,7 +848,7 @@ impl SettingsPage {
                     .font_weight(FontWeight::BOLD)
                     .text_color(hex(theme::SUBTLE))
                     .hover(|s| s.text_color(hex(theme::MUTED)))
-                    .on_click(move |_, _, _| crate::services::checkout::open_external(website))
+                    .on_click(move |_, _, _| crate::services::external::open_external(website))
                     .child(
                         svg()
                             .path(icon("globe"))

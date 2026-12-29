@@ -22,7 +22,7 @@ fn is_same_origin(url: &str, origin: &str) -> bool {
 
 fn open_outside(url: &str) {
     if url.starts_with("http://") || url.starts_with("https://") {
-        crate::services::checkout::open_external(url);
+        crate::services::external::open_external(url);
     }
 }
 

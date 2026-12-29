@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use gpui::{App, AppContext, Entity, Global, SharedString};
-use hydra_analytics::Shop;
 use hydra_db::keys;
 use hydra_launch::watcher::{Running, Watcher};
 use serde_json::Value;
@@ -201,7 +200,6 @@ fn on_running(running: Vec<Running>, cx: &mut App) {
         && let Some(window) = shell::main_window(cx)
     {
         log::info!("[ProcessWatcher] A game started, hiding Hydra to the tray");
-        crate::hydra_cloud::on_main_hidden(cx);
         let _ = window.update(cx, |_, window, _| window.set_visible(false));
         super::main_window::mark_in_tray();
     }
@@ -319,7 +317,6 @@ pub fn play_member(
         .map(str::to_string);
     let (shop, object_id) = (shop.to_string(), object_id.to_string());
     let (steam_shop, steam_app_id) = (shop == "steam", object_id.clone());
-    let analytics_shop = Shop::from(shop.as_str());
     ui_thread::spawn(
         "launch-game",
         move || {
@@ -331,8 +328,6 @@ pub fn play_member(
                     &executable,
                     options.as_deref(),
                 );
-                let started = matches!(launched, Ok(hydra_launch::Launch::Started(_)));
-                track_launch(analytics_shop, started);
                 launched
             };
             if std::path::Path::new(&executable).exists() {
@@ -382,18 +377,6 @@ pub fn play_member(
     );
 }
 
-/// Analytics' `game_launch` (a launch the cloud save gate holds isn't one).
-pub fn track_launch(shop: Shop, started: bool) {
-    hydra_analytics::track(hydra_analytics::Event::GameLaunch {
-        shop,
-        result: if started {
-            hydra_analytics::LaunchResult::Started
-        } else {
-            hydra_analytics::LaunchResult::Failed
-        },
-    });
-}
-
 /// A managed Epic install: the launch through Legendary, then the error
 /// toast.
 fn play_managed_epic(
@@ -419,13 +402,11 @@ fn play_managed_epic(
         move || super::epic_launch::launch(&db, &object_id, &executable, options.as_deref(), epic),
         move |result, cx| match result {
             Ok(Some(_)) => {
-                track_launch(Shop::Epic, true);
                 refresh_running();
             }
             // Hydra's cloud save gate held it
             Ok(None) => crate::game_launcher::close(cx),
             Err(code) => {
-                track_launch(Shop::Epic, false);
                 crate::game_launcher::close(cx);
                 // a conflict, an update, a sign-in or a busy prefix: the toast says what to do
                 if matches!(

@@ -1,7 +1,7 @@
 pub mod custom_path_overlap;
 pub mod error;
 pub mod hashing;
-mod http;
+pub(crate) mod http;
 pub mod identity;
 pub mod local_snapshot;
 pub mod manifest;

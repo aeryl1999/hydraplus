@@ -232,7 +232,7 @@ pub fn run_if_requested() {
 }
 
 fn run_helper(profile: Option<PathBuf>) -> anyhow::Result<()> {
-    gtk::glib::set_prgname(Some("hydralauncher"));
+    gtk::glib::set_prgname(Some("hydraplus"));
     gtk::init()?;
     let window = gtk::OffscreenWindow::new();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);

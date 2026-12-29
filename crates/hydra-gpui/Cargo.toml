@@ -25,7 +25,6 @@ hydra-db = { path = "../hydra-db" }
 hydra-theme = { path = "../hydra-theme" }
 hydra-core = { path = "../hydra-core" }
 # usage and error events
-hydra-analytics = { path = "../hydra-analytics" }
 hydra-anim = { path = "../hydra-anim" }
 hydra-i18n = { path = "../hydra-i18n" }
 # Big Picture's focus and navigation logic
@@ -43,8 +42,6 @@ tl = "0.7"
 hydra-launch = { path = "../hydra-launch" }
 hydra-emulators = { path = "../hydra-emulators" }
 hydra-cloud-save = { path = "../hydra-cloud-save" }
-# the save stats parsers, a library loaded at run time
-libloading = "0.8"
 hydra-downloads = { path = "../hydra-downloads" }
 # torrent downloads and seeding: the libtorrent bridge
 hydra-torrent = { path = "../hydra-torrent" }
@@ -52,8 +49,6 @@ hydra-torrent = { path = "../hydra-torrent" }
 hydra-epic = { path = "../hydra-epic" }
 # in-game screenshots: the hotkey, foreground detection, frame capture
 hydra-capture = { path = "../hydra-capture" }
-# the auto-updater: feed, verified download, install
-hydra-update = { path = "../hydra-update" }
 uuid = { version = "1", features = ["v4"] }
 
 image.workspace = true
@@ -62,8 +57,7 @@ rustls.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 flate2 = "1"
-# the logs sent to Hydra Support (Chatwoot takes .zip, not .gz); already in
-# the tree through hydra-update
+# the logs sent to Hydra Support (Chatwoot takes .zip, not .gz)
 zip = "9"
 base64.workspace = true
 # the same resvg GPUI rasterizes its SVGs with (the notification trophy and icons)
@@ -129,10 +123,10 @@ gtk = "0.18"
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 # the Hydra Cloud page as a child of the main X window (an Xlib handle for wry)
 raw-window-handle = "0.6"
-# analytics' screen size on X11: the monitor under the window (gpui's display
-# is the X screen, every monitor together). gpui_ce_linux builds it with randr.
-x11rb = { version = "0.13.2", default-features = false, features = ["randr"] }
 
 [build-dependencies]
 # the Windows exe's icon and version info (resources/hydra.*)
 embed-resource = "3"
+
+[dev-dependencies]
+proptest = "1"

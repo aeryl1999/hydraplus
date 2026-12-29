@@ -8,7 +8,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString};
-use hydra_analytics::{DownloadStage, Protocol};
 use hydra_core::repacks::Downloader;
 use hydra_downloads::layout;
 use hydra_downloads::manager::{Event, Manager, Progress, StartPayload};
@@ -184,108 +183,9 @@ fn update(cx: &mut App, f: impl FnOnce(&mut Downloads, &mut Context<Downloads>))
     }
 }
 
-/// Analytics' `download`. Only how it downloads is read from the record,
-/// never what or from where.
-fn track(game_id: &str, stage: DownloadStage, error: Option<hydra_analytics::ErrorCode>) {
-    if !hydra_analytics::sends_usage() {
-        return;
-    }
-    if let Some(download) = layout::get(&app::db(), game_id) {
-        track_downloader(
-            download.get("downloader").and_then(Value::as_i64),
-            stage,
-            error,
-        );
-    }
-}
-
-fn downloader_code(downloader: Downloader) -> &'static str {
-    match downloader {
-        Downloader::RealDebrid => "real_debrid",
-        Downloader::Torrent => "torrent",
-        Downloader::Gofile => "gofile",
-        Downloader::PixelDrain => "pixeldrain",
-        Downloader::Datanodes => "datanodes",
-        Downloader::Mediafire => "mediafire",
-        Downloader::TorBox => "torbox",
-        Downloader::Hydra => "nimbus",
-        Downloader::FuckingFast => "fuckingfast",
-        Downloader::VikingFile => "vikingfile",
-        Downloader::Rootz => "rootz",
-        Downloader::Premiumize => "premiumize",
-        Downloader::AllDebrid => "alldebrid",
-        Downloader::ArchiveOrg => "archive_org",
-        Downloader::Epic => "epic",
-        Downloader::FileKeeper => "filekeeper",
-    }
-}
-
-fn failure_code(text: &str) -> hydra_analytics::ErrorCode {
-    use hydra_analytics::ErrorCode;
-    match hydra_downloads::errors::key::ALL
-        .iter()
-        .find(|key| **key == text)
-    {
-        Some(key) => ErrorCode::named(key),
-        None => ErrorCode::of_text(text).unwrap_or_else(|| ErrorCode::named("unknown")),
-    }
-}
-
-fn track_downloader(
-    downloader: Option<i64>,
-    stage: DownloadStage,
-    error: Option<hydra_analytics::ErrorCode>,
-) {
-    let protocol = if downloader == Some(Downloader::Torrent as i64) {
-        Protocol::Torrent
-    } else {
-        Protocol::Http
-    };
-    hydra_analytics::track(hydra_analytics::Event::Download {
-        stage,
-        protocol,
-        downloader: downloader
-            .and_then(Downloader::from_i64)
-            .map(downloader_code),
-        error,
-    });
-}
-
-/// Analytics' `download` of a start: asked for, and refused.
-fn track_start(
-    downloader: Downloader,
-    done: impl FnOnce(Result<(), String>, &mut App) + Send + 'static,
-) -> impl FnOnce(Result<(), String>, &mut App) + Send + 'static {
-    let downloader = Some(downloader as i64);
-    track_downloader(downloader, DownloadStage::Started, None);
-    move |result, cx| {
-        if let Err(error) = &result {
-            track_downloader(downloader, DownloadStage::Failed, Some(failure_code(error)));
-        }
-        done(result, cx);
-    }
-}
-
-/// Cancels the download, counted when there was a download to cancel (a
-/// finished one only leaves the list).
-fn cancel_counted(manager: &Arc<Manager>, shop: &str, object_id: &str) {
-    let id = format!("{shop}:{object_id}");
-    let unfinished = hydra_analytics::sends_usage()
-        && layout::get(&app::db(), &id).is_some_and(|d| {
-            !matches!(layout::status(&d), "complete" | "removed" | "seeding")
-                && d.get("progress").and_then(Value::as_f64) != Some(1.)
-        });
-    if unfinished {
-        track(&id, DownloadStage::Cancelled, None);
-    }
-    manager.cancel_by_id(shop, object_id);
-}
-
 fn on_event(event: Event, cx: &mut App) {
     match event {
-        Event::Failed { game_id, error } => {
-            track(&game_id, DownloadStage::Failed, Some(failure_code(&error)))
-        }
+        Event::Failed { .. } => {}
         Event::Progress(packet) => {
             // the taskbar button shows the active download
             super::taskbar_badge::set_progress(packet.as_ref().map(|p| p.progress), cx);
@@ -359,11 +259,6 @@ fn on_event(event: Event, cx: &mut App) {
             }
         }
         Event::Halted { title, game_id } => {
-            track(
-                &game_id,
-                DownloadStage::Failed,
-                Some(hydra_analytics::ErrorCode::named("disk_full")),
-            );
             // the library reloads, then a toast and the OS notification
             shell::reload_library(cx);
             toast::error_with(
@@ -378,7 +273,6 @@ fn on_event(event: Event, cx: &mut App) {
             crate::services::notify::download_halted(&game_id);
         }
         Event::Completed { title, game_id } => {
-            track(&game_id, DownloadStage::Completed, None);
             log::info!("[Downloads] {game_id} complete: {title}");
             crate::services::notify::download_complete(&game_id);
         }
@@ -511,7 +405,6 @@ pub fn start(
         cx.defer(move |cx| done(Err("Downloads are not ready".into()), cx));
         return;
     }
-    let done = track_start(payload.downloader, done);
     run(
         "download-start",
         move |m| m.start_game_download(payload),
@@ -531,7 +424,6 @@ pub fn add_to_queue(
         cx.defer(move |cx| done(Err("Downloads are not ready".into()), cx));
         return;
     }
-    let done = track_start(payload.downloader, done);
     run(
         "download-queue",
         move |m| m.add_game_to_queue(payload),
@@ -625,7 +517,7 @@ pub fn cancel(shop: &str, object_id: &str) {
     let (shop, object_id) = (shop.to_string(), object_id.to_string());
     run(
         "download-cancel",
-        move |m| cancel_counted(&m, &shop, &object_id),
+        move |m| m.cancel_by_id(&shop, &object_id),
         |_, _| {},
     );
 }
@@ -642,7 +534,7 @@ pub fn cancel_and_remove(shop: &str, object_id: &str) {
     run(
         "download-cancel",
         move |m| {
-            cancel_counted(&m, &shop, &object_id);
+            m.cancel_by_id(&shop, &object_id);
             remove(&db)
         },
         |result, cx| {

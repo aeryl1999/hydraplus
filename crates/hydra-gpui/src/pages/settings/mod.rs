@@ -5,13 +5,11 @@ pub(crate) mod account;
 mod appearance;
 pub(crate) mod compat;
 mod debrid;
-mod developer;
 pub(crate) mod emulation;
 pub(crate) mod emulator_detail;
 mod emulator_setup;
 pub(crate) mod integrations;
 mod logic;
-mod pr_builds;
 pub(crate) mod replacement;
 pub(crate) mod screenshots;
 mod sources;
@@ -72,10 +70,9 @@ fn categories(cx: &gpui::App) -> Vec<(&'static str, SharedString, &'static str)>
             "",
         ));
     }
-    if developer::available(cx) {
-        list.push(("developer", tr("settings.developer"), ""));
-    }
     list.push(("emulation", tr("settings.emulation"), "classics"));
+    // Hydra+'s own settings: every new feature of this fork goes here
+    list.push(("saves", tr("saves.title"), "hydraplus"));
     list
 }
 
@@ -88,9 +85,9 @@ fn category_icon(id: &str) -> &'static str {
         "content_gameplay" => "play",
         "screenshots" => "camera",
         "integrations" => "cloud",
+        "saves" => "history",
         "compatibility" => "wrench",
         "account_privacy" => "shield-check",
-        "developer" => "code-16",
         _ => "gamepad-2",
     }
 }
@@ -143,7 +140,6 @@ pub struct SettingsPage {
     screenshots_visibility: Select,
     comments_policy: Select,
     pending_environment: Option<hydra_core::config::Environment>,
-    pr_builds: pr_builds::State,
     blocked: Vec<account::Blocked>,
     debrid: debrid::Forms,
     emulation: emulation::State,
@@ -241,7 +237,6 @@ impl SettingsPage {
             screenshots_visibility: Select::default(),
             comments_policy: Select::default(),
             pending_environment: None,
-            pr_builds: Default::default(),
             blocked: Vec::new(),
             debrid: Default::default(),
             emulation: Default::default(),
@@ -343,7 +338,6 @@ impl SettingsPage {
             self.category = id;
             self.scroll.reset();
             self.emulation_category(id, false);
-            crate::services::analytics::show_in_main(crate::analytics_names::settings_screen(id));
         }
         if id == "general" {
             self.refresh_themes();
@@ -358,9 +352,6 @@ impl SettingsPage {
         }
         if id == "account_privacy" {
             self.fetch_blocked(cx);
-        }
-        if id == "developer" {
-            self.load_pr_builds(cx);
         }
         if id == "emulation" {
             self.refresh_emulation(cx);
@@ -804,7 +795,7 @@ pub(crate) fn group_checkbox<E: gpui::Styled>(el: E) -> E {
     crate::custom_theme::apply::flex_layout(el, crate::custom_theme::slot::SETTINGS_GROUP_CHECKBOX)
 }
 
-fn group(title: SharedString) -> Group {
+pub(crate) fn group(title: SharedString) -> Group {
     Group {
         div: div()
             .pt(px(12.))
@@ -1110,17 +1101,7 @@ impl SettingsPage {
                         prefs::flag(&p, "openFriendsWindowOnStartup"),
                         true,
                         cx,
-                    ))
-                    .when(crate::services::analytics::available(), |d| {
-                        d.child(self.hinted(
-                            crate::services::analytics::PREF,
-                            tr("settings.usage_analytics"),
-                            tr("settings.usage_analytics_description"),
-                            pref_bool(&p, crate::services::analytics::PREF),
-                            true,
-                            cx,
-                        ))
-                    }),
+                    )),
             )
             .when(cfg!(target_os = "linux"), |d| {
                 d.child(
@@ -1141,26 +1122,6 @@ impl SettingsPage {
             })
             .when(cfg!(windows), |d| d.child(self.graphics(&p, window, cx)))
             .child(group(tr("settings.appearance")).child(self.appearance(cx)))
-            .child(
-                group(tr("settings.updates"))
-                    .child(self.hinted(
-                        crate::services::app_update::EARLY_ACCESS_PREF,
-                        tr("settings.update_early_access"),
-                        tr("settings.update_early_access_hint"),
-                        prefs::flag(&p, crate::services::app_update::EARLY_ACCESS_PREF),
-                        true,
-                        cx,
-                    ))
-                    // stored as its opposite, so the reports are on by default
-                    .child(self.hinted(
-                        crate::services::app_update::REPORTS_OFF_PREF,
-                        tr("settings.update_reports"),
-                        tr("settings.update_reports_hint"),
-                        !prefs::flag(&p, crate::services::app_update::REPORTS_OFF_PREF),
-                        true,
-                        cx,
-                    )),
-            )
             .into_any_element()
     }
 
@@ -1791,23 +1752,6 @@ impl SettingsPage {
             ("hideClassicsBookmark", "hide_classics_bookmark"),
             ("classicsUseHeroLayout", "classics_use_hero_layout"),
         ];
-        let subscribed = app::session(cx).read(cx).has_subscription;
-        let souvenirs = pref_bool(&p, "enableAchievementSouvenirs");
-        let screenshots = p
-            .get("achievementScreenshotsPath")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                hydra_db::paths::native_user_data()
-                    .map(|d| d.join("Screenshots").to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            });
-        let custom_path = p
-            .get("achievementScreenshotsPath")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty());
-        let can_change = subscribed && souvenirs;
         let mut content_rows = rows(self, &content, cx);
         if crate::services::features::enabled(crate::game::side_prices::FEATURE) {
             content_rows.push(self.hinted(
@@ -1844,60 +1788,6 @@ impl SettingsPage {
                             .text_color(hex(theme::BODY)),
                     ),
             );
-        let souvenirs_row = if subscribed {
-            // id="achievement-souvenirs": where `#achievement-souvenirs` scrolls
-            let cell = self.souvenirs_toggle.clone();
-            if self.reveal_souvenirs {
-                self.reveal_souvenirs_toggle(cx);
-            }
-            div()
-                .relative()
-                .child(self.check(
-                    "enableAchievementSouvenirs",
-                    tr("settings.enable_achievement_souvenirs"),
-                    souvenirs,
-                    true,
-                    cx,
-                ))
-                .child(
-                    gpui::canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {})
-                        .absolute()
-                        .inset_0(),
-                )
-                .into_any_element()
-        } else {
-            // the paywalled checkbox and the Hydra Cloud badge
-            div()
-                .id("souvenirs-paywall")
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .on_click(|_, _, _| {
-                    crate::hydra_cloud::show("achievements");
-                })
-                .child(checkbox(
-                    "souvenirs-locked",
-                    false,
-                    tr("settings.enable_achievement_souvenirs"),
-                    true,
-                ))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .rounded(px(4.))
-                        .bg(gpui::linear_gradient(
-                            270.,
-                            gpui::linear_color_stop(hex(0x0f7c68), 0.5),
-                            gpui::linear_color_stop(hex(0x2b4587), 1.0),
-                        ))
-                        .text_size(px(theme::SMALL_SIZE))
-                        .text_color(hex(0xffffff))
-                        .child("Hydra Cloud"),
-                )
-                .into_any_element()
-        };
-        let screenshots_path = screenshots.clone();
         let library_rows = rows(self, &library, cx);
         let classics_rows = rows(self, &classics, cx);
         div()
@@ -1914,92 +1804,7 @@ impl SettingsPage {
                         pref_bool(&p, "enableGogAchievements"),
                         true,
                         cx,
-                    ))
-                    .child(souvenirs_row)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(field_labeled(
-                                tr("settings.screenshots_directory"),
-                                div()
-                                    .flex()
-                                    .gap(px(8.))
-                                    .child(path_box(screenshots))
-                                    .child(
-                                        button("settings-change-screenshots", ButtonTheme::Outline)
-                                            .disabled(!can_change)
-                                            .glyph("file-directory-14", 14.)
-                                            .label(tr("settings.change_screenshots_directory"))
-                                            .on_click(cx.listener(
-                                                move |page: &mut SettingsPage, _, _, cx| {
-                                                    let current = screenshots_path.clone();
-                                                    let weak = cx.entity().downgrade();
-                                                    ui_thread::spawn(
-                                                        "pick-screenshots",
-                                                        move || {
-                                                            crate::services::file_dialog::FileDialog::new()
-                                                                .set_directory(&current)
-                                                                .pick_folder()
-                                                        },
-                                                        move |picked, cx| {
-                                                            if let Some(folder) = picked {
-                                                                let _ =
-                                                                    weak.update(cx, |page, cx| {
-                                                                        page.set_pref(
-                                                                    "achievementScreenshotsPath",
-                                                                    json!(folder.to_string_lossy()),
-                                                                    cx,
-                                                                )
-                                                                    });
-                                                            }
-                                                        },
-                                                    );
-                                                    let _ = page;
-                                                },
-                                            )),
-                                    )
-                                    .when(custom_path, |d| {
-                                        d.child(crate::components::tooltip::attach(
-                                            div().id("settings-reset-screenshots-tip").child(
-                                                button(
-                                                    "settings-reset-screenshots",
-                                                    ButtonTheme::Outline,
-                                                )
-                                                .disabled(!can_change)
-                                                .glyph("history-14", 14.)
-                                                .on_click(cx.listener(
-                                                    |_page: &mut SettingsPage, _, _, cx| {
-                                                        prefs::remove(
-                                                            &["achievementScreenshotsPath"],
-                                                            cx,
-                                                        );
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                            ),
-                                            "settings-reset-screenshots",
-                                            tr("settings.reset_screenshots_directory"),
-                                            crate::components::tooltip::Place::Top,
-                                        ))
-                                    }),
-                            ))
-                            .child(
-                                div().flex().child(
-                                    button("settings-open-screenshots", ButtonTheme::Outline)
-                                        .disabled(!can_change)
-                                        .glyph("file-directory-14", 14.)
-                                        .label(tr("settings.open_screenshots_directory"))
-                                        .on_click(move |_, _, _| {
-                                            let path =
-                                                std::path::PathBuf::from(&screenshots_open());
-                                            let _ = std::fs::create_dir_all(&path);
-                                            crate::game::reveal(&path);
-                                        }),
-                                ),
-                            ),
-                    ),
+                    )),
             )
             .child(group(tr("settings.library_appearance")).children(library_rows))
             .child(group(tr("settings.classics_appearance")).children(classics_rows))
@@ -2038,9 +1843,9 @@ impl Render for SettingsPage {
         let mut previous = "";
         let sidebar_items: Vec<AnyElement> = list
             .iter()
-            .map(|(id, text, group)| {
-                let start = !group.is_empty() && *group != previous;
-                previous = group;
+            .map(|(id, text, group_id)| {
+                let start = !group_id.is_empty() && *group_id != previous;
+                previous = group_id;
                 let id = *id;
                 let active = self.category == id;
                 let (button_slot, label_slot) = if active {
@@ -2118,7 +1923,10 @@ impl Render for SettingsPage {
                                                 crate::custom_theme::slot::SETTINGS_SIDEBAR_GROUP_LABEL,
                                             )
                                         })
-                                        .child(tr("settings.classics_group")),
+                                        .child(match *group_id {
+                                            "hydraplus" => "Hydra+".into(),
+                                            _ => tr("settings.classics_group"),
+                                        }),
                                 ),
                         )
                     })
@@ -2188,12 +1996,12 @@ impl Render for SettingsPage {
         }
         let panel = match self.category {
             "general" => Some(self.general(window, cx)),
+            "saves" => Some(crate::saves::settings_panel(cx)),
             "downloads" => Some(self.downloads(window, cx)),
             "notifications" => Some(self.notifications(window, cx)),
             "content_gameplay" => Some(self.content(cx)),
             "download_sources" => Some(self.sources_panel(now, window, cx)),
             "account_privacy" => Some(self.account_panel(window, cx)),
-            "developer" => Some(self.developer_panel(window, cx)),
             "integrations" => Some(self.integrations_panel(now, window, cx)),
             "emulation" => Some(self.emulation_panel(window, cx)),
             "compatibility" => Some(self.compat_panel(window, cx)),

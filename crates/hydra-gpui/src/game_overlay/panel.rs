@@ -13,7 +13,7 @@ use super::route::{drawing, presenting};
 use super::telemetry::{Charts, Telemetry};
 
 pub const WIDTH: f32 = 548.0;
-pub const HEIGHT: f32 = 476.0;
+pub const HEIGHT: f32 = 497.0;
 const PADDING: f32 = 16.0;
 const SECONDS_PER_MINUTE: u64 = 60;
 const MINUTES_PER_HOUR: u64 = 60;
@@ -33,6 +33,7 @@ pub struct Info {
     title: String,
     key: String,
     playtime: SharedString,
+    saves: SharedString,
     rows: [SharedString; 5],
     dot: u32,
     charts: Charts,
@@ -190,6 +191,7 @@ impl Info {
             title: title.to_string(),
             key: key.to_string(),
             playtime,
+            saves: crate::saves::overlay_text(key),
             rows,
             dot,
             charts: telemetry.charts(),
@@ -207,6 +209,7 @@ impl Info {
         let details = [
             (tr("overlay_panel.game"), SharedString::from(game)),
             (tr("overlay_panel.playtime_label"), self.playtime.clone()),
+            (tr("saves.title"), self.saves.clone()),
         ]
         .into_iter()
         .chain(

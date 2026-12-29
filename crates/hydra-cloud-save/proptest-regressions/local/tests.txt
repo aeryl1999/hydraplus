@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d05d111209d64861e94ac8adb6e6549ef7482ed0a5a216b094bdcbedc36f71b8 # shrinks to paths = [["x"], ["x"], ["{x"]], pick = Index(12297829382473034411), depth = Index(0)

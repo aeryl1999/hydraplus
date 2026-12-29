@@ -11,7 +11,7 @@ use hydra_db::{Db, keys};
 use serde_json::{Map, Value};
 
 const PREFIX: &str = "LD_PRELOAD=\"$LD_PRELOAD:\"'";
-const LIBRARY: &str = "/hydra-neo/overlay/hydra_overlay_gl/$PLATFORM/libhydra_overlay_gl.so";
+const LIBRARY: &str = "/hydraplus/overlay/hydra_overlay_gl/$PLATFORM/libhydra_overlay_gl.so";
 const ADDED_COMMAND: &str = "HYDRA_ADDED_COMMAND=1 ";
 const COMMAND: &str = "%command%";
 const RETRY: Duration = Duration::from_secs(1);
@@ -248,6 +248,27 @@ pub fn sync(db: &Db) -> Outcome {
     outcome
 }
 
+/// The overlay is on for this game, but its launch options in Steam already
+/// load another one (an official Hydra's, say) and are left alone.
+pub fn preload_taken(db: &Db, app_id: &str) -> bool {
+    let Some((steam, wanted, Some(library))) = plan(db) else {
+        return false;
+    };
+    wanted.contains(app_id)
+        && steam_shortcuts::user_ids(&steam).iter().any(|user| {
+            std::fs::read_to_string(options::config_path(&steam, user))
+                .is_ok_and(|source| taken(&source, app_id, &library))
+        })
+}
+
+fn taken(source: &str, app_id: &str, library: &Path) -> bool {
+    options::list(source).is_ok_and(|games| {
+        games
+            .iter()
+            .any(|(id, value)| id == app_id && with_overlay(library, value).is_none())
+    })
+}
+
 fn wake() {
     if let Some(worker) = WORKER.get() {
         let _ = worker.send(());
@@ -283,5 +304,58 @@ pub fn start(db: Arc<Db>) {
             let _ = sender.send(());
         }
         Err(error) => log::warn!("The Steam launch options worker did not start: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_overlay_in_the_launch_options_is_noticed() {
+        let config = |line: &str| {
+            let line = line.replace('"', "\\\"");
+            format!(
+                r#""UserLocalConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{ "apps" {{ "10" {{ "LaunchOptions" "{line}" }} }} }} }} }} }}"#
+            )
+        };
+        let ours = PathBuf::from(format!("/data{LIBRARY}"));
+        let official = with_overlay(&ours, "")
+            .unwrap()
+            .replace("/hydraplus/", "/hydralauncher/");
+        assert!(taken(&config(&official), "10", &ours));
+        assert!(!taken(&config(&official), "20", &ours), "another game");
+        let own = with_overlay(&ours, "-novid").unwrap();
+        assert!(!taken(&config(&own), "10", &ours), "already ours");
+        assert!(!taken(&config("-novid"), "10", &ours));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// The overlay is reported left out exactly when the user's own
+        /// launch options hold another preload; their words are never lost.
+        #[test]
+        fn another_overlay_is_noticed(
+            words in prop::collection::vec(prop_oneof![
+                Just("LD_PRELOAD=/x.so"), Just("%command%"), Just("-novid"), Just("A=1"),
+            ], 0..5),
+        ) {
+            let own = words.join(" ");
+            let library = Path::new(concat!("/opt", "/hydraplus/overlay/hydra_overlay_gl/$PLATFORM/libhydra_overlay_gl.so"));
+            match with_overlay(library, &own) {
+                None => prop_assert!(own.contains("LD_PRELOAD")),
+                Some(line) => {
+                    prop_assert!(!own.contains("LD_PRELOAD"));
+                    prop_assert!(line.contains(own.as_str()));
+                    // applying it again changes nothing
+                    prop_assert_eq!(with_overlay(library, &line), Some(line.clone()));
+                }
+            }
+        }
     }
 }

@@ -49,7 +49,7 @@ impl Rich {
                 if let Some(href) = hrefs.get(index) {
                     let lower = href.to_ascii_lowercase();
                     if lower.starts_with("https://") || lower.starts_with("http://") {
-                        crate::services::checkout::open_external(href);
+                        crate::services::external::open_external(href);
                     }
                 }
             })

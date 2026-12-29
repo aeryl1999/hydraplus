@@ -305,11 +305,10 @@ fn open(
         })
     });
     let spec = Spec {
-        title: "Hydra".into(),
+        title: "Hydra+".into(),
         size: (800.0, 600.0),
         hidden: true,
         overlay: false,
-        screen: None,
         surface: "steam_page",
         profile: profile_dir(),
         on_closed: None,

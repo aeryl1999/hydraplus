@@ -88,7 +88,8 @@ pub struct CategoryAvailability {
 /// Epic sits after Hydra Cloud.
 pub fn cloud_categories(availability: CategoryAvailability) -> Vec<&'static str> {
     let mut categories = Vec::new();
-    let show_hydra = availability.access != AccessAction::SignIn;
+    // free and signed-out users never see Hydra Cloud
+    let show_hydra = availability.access == AccessAction::Open;
     if show_hydra && availability.show_v2 {
         categories.push("hydra_cloud");
     }

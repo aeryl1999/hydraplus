@@ -132,6 +132,11 @@ impl SessionHandle {
     }
 
     pub fn has_member(&self, pid: u32) -> bool {
+        // it draws through this session, so it was started with its token: a
+        // launch script's program can sit outside the game's folder
+        if self.slots().iter().any(|slot| slot.pid == pid) {
+            return true;
+        }
         self.status
             .lock()
             .unwrap_or_else(|e| e.into_inner())

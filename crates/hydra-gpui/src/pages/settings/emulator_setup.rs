@@ -1652,7 +1652,7 @@ impl SettingsPage {
             }))
             .child(hint_row(
                 website_link("setup-firmware-guide", "globe", copy("guide"), true)
-                    .on_click(move |_, _, _| crate::services::checkout::open_external(&url)),
+                    .on_click(move |_, _, _| crate::services::external::open_external(&url)),
             ))
             .children(alert)
             .into_any_element()

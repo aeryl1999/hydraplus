@@ -21,7 +21,6 @@ pub mod big_picture;
 pub mod changelog;
 pub mod chat;
 pub mod chat_unread;
-pub mod checkout;
 pub mod cloud_save_visibility;
 pub mod collection_order;
 pub mod config;

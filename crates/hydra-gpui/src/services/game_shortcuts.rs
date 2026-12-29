@@ -1,5 +1,5 @@
 //! Desktop and Start Menu shortcuts that open
-//! `hydralauncher://run?shop=…&objectId=…` with this executable, with the
+//! `hydraplus://run?shop=…&objectId=…` with this executable, with the
 //! game's icon converted to `.ico` under `<userData>/Assets`. Windows gets an
 //! `.url` internet shortcut with the link alone (a `.lnk` when the protocol
 //! isn't registered to this executable); Linux gets a `.desktop` launcher.
@@ -48,7 +48,7 @@ pub fn remove_symbols(name: &str) -> String {
         .collect()
 }
 
-/// `hydralauncher://run?shop=…&objectId=…`.
+/// `hydraplus://run?shop=…&objectId=…`.
 pub fn run_deep_link(shop: &str, object_id: &str) -> String {
     hydra_core::steam_shortcuts::run_deep_link(shop, object_id)
 }
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn internet_shortcut_keeps_non_ascii_icon_paths() {
-        let link = "hydralauncher://run?shop=steam&objectId=1";
+        let link = "hydraplus://run?shop=steam&objectId=1";
         let expected = |icon: &str| {
             format!("[InternetShortcut]\r\nURL={link}\r\nIconFile={icon}\r\nIconIndex=0\r\n")
         };

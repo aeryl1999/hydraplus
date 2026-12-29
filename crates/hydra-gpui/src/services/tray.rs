@@ -87,11 +87,6 @@ pub(crate) enum Action {
 
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(crate) fn run(action: Action, cx: &mut gpui::App) {
-    super::analytics::pressed(match action {
-        Action::Open => "tray_open",
-        Action::Game(_) => "tray_game",
-        Action::Quit => "tray_quit",
-    });
     match action {
         // the main window shows (or a new one opens)
         Action::Open => crate::services::deeplink::show_main_window(cx),
@@ -195,7 +190,7 @@ mod imp {
     pub fn init() {
         // no native menu: a right-click opens the app's own (tray_menu.rs)
         let tray = TrayIconBuilder::new()
-            .with_tooltip("Hydra Launcher")
+            .with_tooltip("Hydra+")
             .with_menu_on_left_click(false);
         let tray = match icon() {
             Some(icon) => tray.with_icon(icon),
@@ -413,11 +408,11 @@ mod imp {
 
     impl ksni::Tray for HydraTray {
         fn id(&self) -> String {
-            "hydralauncher".into()
+            "hydraplus".into()
         }
 
         fn title(&self) -> String {
-            "Hydra Launcher".into()
+            "Hydra+".into()
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -426,7 +421,7 @@ mod imp {
 
         fn tool_tip(&self) -> ksni::ToolTip {
             ksni::ToolTip {
-                title: "Hydra Launcher".into(),
+                title: "Hydra+".into(),
                 ..Default::default()
             }
         }

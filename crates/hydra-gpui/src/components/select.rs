@@ -23,7 +23,7 @@ use gpui::{
     px,
 };
 
-use crate::components::menu_surface::{self, Motion, Origin, Row};
+use crate::components::menu_surface::{self, Motion, Origin, Row, Trail};
 use crate::overlay::{priority, window_layer};
 use crate::theme::{self, ease, hex, white};
 
@@ -32,6 +32,18 @@ use crate::theme::{self, ease, hex, white};
 pub struct SelectLook {
     pub fit_content: bool,
     pub disabled: bool,
+}
+
+const NOTE_GAP: f32 = 6.0;
+
+/// The width that shows any option whole, from each one's label and note
+/// widths: the field's 12px start, 28px end (arrow) and border round them.
+/// Each text is rounded up by itself, as the layout does.
+fn fit_field(widths: impl Iterator<Item = (f32, Option<f32>)>) -> f32 {
+    let widest = widths
+        .map(|(label, note)| label.ceil() + note.map_or(0.0, |n| NOTE_GAP + n.ceil()))
+        .fold(0.0f32, f32::max);
+    widest + 12.0 + 28.0 + 2.0
 }
 
 /// A label's width in the field's 14px text.
@@ -56,6 +68,8 @@ fn label_width(text: &SharedString, window: &Window) -> f32 {
 pub struct SelectOption {
     pub value: SharedString,
     pub label: SharedString,
+    /// Said after the label, greyed out.
+    pub note: Option<SharedString>,
 }
 
 impl SelectOption {
@@ -63,7 +77,13 @@ impl SelectOption {
         Self {
             value: value.into(),
             label: label.into(),
+            note: None,
         }
+    }
+
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
     }
 }
 
@@ -250,19 +270,15 @@ impl Select {
         on_change: fn(&mut V, SharedString, &mut Window, &mut Context<V>),
     ) -> AnyElement {
         let disabled = look.disabled;
-        // the widest label, with the field's 12px start, 28px end (arrow) and border
         let fit_width = look.fit_content.then(|| {
-            let widest = options
-                .iter()
-                .map(|o| label_width(&o.label, window))
-                .fold(0.0f32, f32::max);
-            widest.ceil() + 12.0 + 28.0 + 2.0
+            fit_field(options.iter().map(|o| {
+                let note = o.note.as_ref().map(|n| label_width(n, window));
+                (label_width(&o.label, window), note)
+            }))
         });
-        let current = options
-            .iter()
-            .find(|o| o.value.as_ref() == value)
-            .map(|o| o.label.clone())
-            .unwrap_or_default();
+        let chosen = options.iter().find(|o| o.value.as_ref() == value);
+        let current = chosen.map(|o| o.label.clone()).unwrap_or_default();
+        let current_note = chosen.and_then(|o| o.note.clone());
         let anchor = self.anchor.clone();
         let open = self.open;
         // the field's focus: a tab stop, focused by a press too
@@ -414,15 +430,24 @@ impl Select {
                     })
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
+                            // a field sized to its text never cuts it
+                            .map(|d| match fit_width {
+                                Some(_) => d.flex_none(),
+                                None => d.flex_1().min_w_0().overflow_hidden().text_ellipsis(),
+                            })
                             .whitespace_nowrap()
                             .text_size(px(theme::BODY_SIZE))
                             .text_color(hex(0xdadbe1))
                             .child(current),
                     )
+                    .children(current_note.map(|note| {
+                        div()
+                            .flex_none()
+                            .ml(px(NOTE_GAP))
+                            .text_size(px(theme::BODY_SIZE))
+                            .text_color(hex(theme::SUBTLE))
+                            .child(note)
+                    }))
                     .child(
                         // the arrow: "M 1 1 L 5 5 L 9 1", 1.5px
                         canvas(
@@ -463,6 +488,10 @@ impl Select {
             let r = Row::new(option.label.clone())
                 .checked(option.value.as_ref() == value)
                 .highlighted(hovered == Some(i));
+            let r = match &option.note {
+                Some(note) => r.trail(Trail::Count(note.clone())),
+                None => r,
+            };
             let el = menu_surface::row(SharedString::from(format!("{id}-option-{i}")), r);
             if closing {
                 return el;
@@ -557,3 +586,24 @@ impl Select {
 }
 
 use gpui::prelude::FluentBuilder;
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// The bug: "100 (Global default)" showed as "... (Global default)".
+        #[test]
+        fn every_option_fits_after_rounding(
+            options in prop::collection::vec((0.0f32..300.0, prop::option::of(0.0f32..300.0)), 1..8),
+        ) {
+            let field = fit_field(options.iter().copied());
+            for (label, note) in options {
+                let inside = field - 12.0 - 28.0 - 2.0;
+                let needs = label.ceil() + note.map_or(0.0, |n| NOTE_GAP + n.ceil());
+                prop_assert!(inside + 0.001 >= needs);
+            }
+        }
+    }
+}

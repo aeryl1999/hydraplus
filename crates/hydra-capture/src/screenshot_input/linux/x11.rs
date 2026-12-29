@@ -84,6 +84,7 @@ impl Listener {
         let mut modifiers = self.held_modifiers();
         let mut hotkey = HotkeyMatcher::default();
         let mut overlay_hotkey = HotkeyMatcher::default();
+        let mut snapshot_hotkey = HotkeyMatcher::default();
         let mut previews = super::super::OverlayPreviewKeys::default();
         loop {
             loop {
@@ -122,6 +123,11 @@ impl Listener {
                 if let Some(binding) = bindings.overlay_hotkey {
                     if overlay_hotkey.on_key(code, pressed, &binding, modifiers.current()) {
                         context.emit_overlay_toggle(TriggerSource::Keyboard, Backend::X11XInput2);
+                    }
+                }
+                if let Some(binding) = bindings.snapshot_hotkey {
+                    if snapshot_hotkey.on_key(code, pressed, &binding, modifiers.current()) {
+                        context.emit_save_snapshot(TriggerSource::Keyboard, Backend::X11XInput2);
                     }
                 }
                 let Some(binding) = bindings.hotkey else {

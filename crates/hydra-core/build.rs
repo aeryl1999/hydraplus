@@ -9,7 +9,6 @@ include!("../../tools/build-support/dotenv.rs");
 const KEYS: &[&str] = &[
     "MAIN_VITE_API_URL",
     "MAIN_VITE_AUTH_URL",
-    "MAIN_VITE_CHECKOUT_URL",
     "MAIN_VITE_WEB_URL",
 ];
 

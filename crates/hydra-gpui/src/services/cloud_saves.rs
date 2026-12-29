@@ -103,7 +103,13 @@ pub fn is_game_running(game: &GameId) -> bool {
 /// executable on Linux, with a v2 sync due, gets its Wine prefix made ready
 /// for the restore first (umu-run createprefix, the launcher window showing
 /// its progress). Managed Epic installs and other launches pass through.
-fn prepare_linux_compatibility(ctx: &Ctx, id: &GameId, executable: &str) -> PreparedPrefix {
+/// `wanted`: something is there to restore.
+fn prepare_linux_compatibility(
+    ctx: &Ctx,
+    id: &GameId,
+    executable: &str,
+    wanted: bool,
+) -> PreparedPrefix {
     if !cfg!(target_os = "linux") || !executable.to_lowercase().ends_with(".exe") {
         return PreparedPrefix::default();
     }
@@ -115,7 +121,7 @@ fn prepare_linux_compatibility(ctx: &Ctx, id: &GameId, executable: &str) -> Prep
     if let Some(prefix) =
         hydra_launch::steam_compatibility_prefix(&db, &id.shop, &id.object_id, executable)
     {
-        if !automatic::can_run(ctx, id) {
+        if !wanted {
             return PreparedPrefix::default();
         }
         let prefix = prefix.to_string_lossy().into_owned();
@@ -139,7 +145,7 @@ fn prepare_linux_compatibility(ctx: &Ctx, id: &GameId, executable: &str) -> Prep
     }
     // stale compatibility processes go before the restore touches the prefix
     hydra_launch::cleanup_stale_compatibility_processes_for(&db, &id.shop, &id.object_id);
-    if !automatic::can_run(ctx, id) {
+    if !wanted {
         return PreparedPrefix::default();
     }
     let prefs: Option<Value> = db.get(hydra_db::keys::USER_PREFERENCES);
@@ -177,24 +183,26 @@ fn prepare_linux_compatibility(ctx: &Ctx, id: &GameId, executable: &str) -> Prep
     )
 }
 
-/// The v2 post-exit upload on close, then the save stats, which read the
-/// files that upload just hashed. Runs on its own thread (the hook is on the
+/// The v2 post-exit upload on close. Runs on its own thread (the hook is on the
 /// watcher's).
 fn on_lifecycle(event: Lifecycle, key: &str, _game: &serde_json::Map<String, Value>) {
     let Some((shop, object_id)) = key.split_once(':') else {
         return;
     };
-    if event != Lifecycle::Closed || crate::cloud_save::page::automatic_sync_blocked() {
+    if event != Lifecycle::Closed {
         return;
     }
     let id = GameId::new(shop, object_id);
+    crate::saves::game_closed(id.clone());
+    if crate::cloud_save::page::automatic_sync_blocked() {
+        return;
+    }
     std::thread::spawn(move || {
         if let Some(ctx) = hydra_cloud_save::ctx::try_ctx()
             && automatic::mode(&ctx, &id) == Mode::V2
         {
             automatic::run_post_exit(&ctx, &id);
         }
-        super::save_stats::after_exit(&id);
     });
 }
 
@@ -242,7 +250,18 @@ pub fn gate_launch(
     let id = GameId::new(shop, object_id);
     let mut launch = Some(launch);
     let gated = hydra_cloud_save::sync::run_with_launch_gate(&id, || {
-        let prepared = prepare_linux_compatibility(&ctx, &id, executable_path);
+        let cloud = automatic::can_run(&ctx, &id);
+        // once for both: making a new prefix ready takes a while
+        let snapshots =
+            crate::saves::supports(&id.shop) && hydra_cloud_save::local::has_snapshots(&ctx, &id);
+        let prepared = prepare_linux_compatibility(&ctx, &id, executable_path, cloud || snapshots);
+        // cloud wins: with cloud sync on, only it restores before a launch
+        if snapshots
+            && !cloud
+            && !crate::saves::before_launch(&ctx, &id, executable_path, &prepared)
+        {
+            return false;
+        }
         match hydra_cloud_save::launch::before_launch_prepared(
             &ctx,
             &id,

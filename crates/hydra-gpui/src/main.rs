@@ -2,7 +2,7 @@
 //!
 //!   hydra [--size 1600x1000] [--locale pt-BR] [--game steam:1091500]
 //!
-//! Data: `HYDRA_USER_DATA`, else `<config>/hydralauncher-native`, imported
+//! Data: `HYDRA_USER_DATA`, else `<config>/hydraplus`, imported
 //! from the Electron app's data on first run (that data is never written).
 //! Benchmark flags: --auto-scroll --frames <csv> --quit-after <s>
 //! --native-backdrop --hover X,Y --lightbox --modal --video-height <px>
@@ -10,7 +10,6 @@
 #![cfg_attr(not(feature = "console"), windows_subsystem = "windows")]
 
 mod achievement_notification;
-mod analytics_names;
 mod anim_image;
 mod app;
 mod assets;
@@ -20,8 +19,6 @@ mod card;
 mod card_large;
 mod chat_window;
 mod clipboard_image;
-mod cloud_gift;
-mod cloud_mark;
 mod cloud_save;
 mod components;
 mod custom_theme;
@@ -36,12 +33,6 @@ mod game_overlay;
 mod geom;
 mod gifs;
 mod gradients;
-mod hydra_cloud;
-#[cfg(windows)]
-mod hydra_cloud_page;
-#[cfg(target_os = "linux")]
-#[path = "hydra_cloud_page_linux.rs"]
-mod hydra_cloud_page;
 mod images;
 mod library;
 mod library_modals;
@@ -51,6 +42,7 @@ mod pace;
 mod pages;
 mod recap_takeover;
 mod retroachievements_window;
+mod saves;
 mod screenshot_ui;
 mod screenshots;
 mod scroll;
@@ -64,8 +56,6 @@ mod startup;
 mod theme;
 mod titlebar;
 mod ui_thread;
-mod update_callout;
-mod update_indicator;
 mod web_profile;
 mod whats_new;
 
@@ -165,15 +155,11 @@ fn parse_args() -> Args {
             }
             "--hidden" => args.hidden = true,
             "--big-picture" => args.big_picture = true,
-            // the updater's restart (services::app_update::wait_for_previous)
-            "--updated-from" => {
-                it.next();
-            }
             // the restart after a page panicked (services::error_screen)
             "--error-report" => {
                 it.next();
             }
-            link if link.starts_with("hydralauncher://") => args.link = Some(link.to_string()),
+            link if services::deeplink::is_link(link) => args.link = Some(link.to_string()),
             other => eprintln!("unknown argument {other:?}"),
         }
     }
@@ -238,9 +224,6 @@ fn main() {
     // the single-instance lock: a second launch on this data folder hands
     // its arguments (a link, --hidden) to the running app and exits
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let restarted = hydra_update::apply::restarted(&raw_args);
-    // started by the updater: the old build lets go of the lock first
-    services::app_update::wait_for_previous(&raw_args);
     // restarted after a page panicked: the report, once the crashed run is gone
     services::error_screen::take_report(&raw_args);
     let lock = services::instance::acquire(&user_data, &raw_args, |args| {
@@ -258,17 +241,6 @@ fn main() {
     startup::install_panic_hook();
     // <userData>/logs, before anything else logs
     hydra_core::logger::init(&user_data.join(hydra_core::logger::logs_dir_name()));
-    // a new build that keeps dying puts the old one back and hands over to it
-    if services::app_update::on_start(&user_data) {
-        log::logger().flush();
-        std::process::exit(0);
-    }
-    // an update the last run never got to install goes in before anything
-    // else, and the new build takes over this start
-    if services::app_update::install_on_start(&raw_args) {
-        log::logger().flush();
-        std::process::exit(0);
-    }
     services::package_probe::log();
     #[cfg(windows)]
     std::thread::spawn(services::auth_window::remove_old_profile);
@@ -315,8 +287,6 @@ fn main() {
         .unwrap_or(serde_json::Value::Null);
     // before the application creates the GPU devices
     services::rendering::apply_at_startup(&prefs);
-    let usage_on = services::analytics::starts_on(&db, &prefs);
-    services::analytics::init(&user_data, usage_on, &language);
     let shared = Rc::new(data::Shared { db: db.clone() });
     // the games' visibility fields migrate once, before anything reads or
     // writes the games (after the first run it is one key read)
@@ -360,21 +330,18 @@ fn main() {
                 _ => gpui::TextRenderingMode::Grayscale,
             });
             ui_thread::install(cx);
-            services::analytics::install(cx);
             services::mem_stats::install(cx);
             components::toast::install(cx);
             components::gamification::effects::install(cx);
             components::modal::install(cx);
             components::image_crop::install(cx);
             components::dropdown::install(cx);
-            update_callout::install(cx);
             components::context_menu::install(cx);
             components::prompt::install(cx);
             library_modals::install(cx);
             search::install(cx);
             cloud_save::install(cx);
-            hydra_cloud::install(cx);
-            cloud_gift::install(cx);
+            saves::install(cx);
             emulation_saves::install(cx);
             components::content_report::install(cx);
             whats_new::install(cx);
@@ -399,7 +366,6 @@ fn main() {
             services::achievements::init(cx);
             services::cloud_saves::init();
             services::achievement_export::init();
-            services::save_stats::init();
             services::classics::install(cx);
             services::classics_scan::install(cx);
             // the emulators' RetroAchievements credentials, synced at startup
@@ -421,12 +387,10 @@ fn main() {
             components::gamification::level_up::dev_hook(cx);
             components::leaderboard_notification::install(cx);
             components::leaderboard_notification::dev_hook(cx);
-            services::decky::install(cx);
+            // no services::decky::install: that plugin is the official Hydra's
             services::realtime::init(cx);
             pages::recompilation::install(cx);
             services::notifications::refresh_count(cx);
-            // the update check (the sidebar's update card)
-            services::app_update::init(cx);
             let fonts: Vec<Cow<'static, [u8]>> =
                 assets::FONTS.iter().map(|f| Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
@@ -492,7 +456,7 @@ fn main() {
             let mut options = WindowOptions::new()
                 .window_bounds(Some(window_bounds))
                 .titlebar(Some(TitlebarOptions {
-                    title: Some("Hydra".into()),
+                    title: Some("Hydra+".into()),
                     appears_transparent: true,
                     // macOS: the lights centered on the 40px title bar, the
                     // first dot 14px in (the origin is the 16px-tall button
@@ -542,7 +506,6 @@ fn main() {
                 theme::note_renderer(window, cx);
                 // closing the main window: to the tray, or quit
                 window.on_window_should_close(cx, services::main_window::on_close);
-                services::analytics::watch_main(window, cx);
                 cx.new(|cx| shell::Shell::new(shared, args, lib_rx, window, cx))
             });
             if let Err(e) = &window {
@@ -563,9 +526,6 @@ fn main() {
             .detach();
             if !start_hidden {
                 cx.activate(true);
-                if restarted && let Ok(window) = &window {
-                    let _ = window.update(cx, |_, window, _| services::main_window::raise(window));
-                }
             }
             if launch_big_picture {
                 once_running(big_picture::open_at_startup, cx);
@@ -580,7 +540,6 @@ fn main() {
             // still exist here)
             cx.on_app_quit(|cx| {
                 services::social::save_session(cx);
-                hydra_analytics::on_quit();
                 async {}
             })
             .detach();
@@ -588,7 +547,6 @@ fn main() {
             // presented its first frame: run before it, they held that frame
             // back (a slow PC showed an empty window for a second).
             let start_services = move |cx: &mut App| {
-                services::analytics::started(started, start_hidden && !launch_big_picture);
                 // the social windows come back once the main window is up
                 // (not with --big-picture)
                 if !force_big_picture {
@@ -607,8 +565,6 @@ fn main() {
                 // the screenshots (the hotkey, captures, uploads)
                 screenshots::init();
                 game_overlay::start(cx);
-                // the newest release's notes, once per release
-                whats_new::schedule(cx);
                 recap_takeover::schedule(cx);
                 // the Electron app, uninstalled once this one runs (Windows)
                 services::electron_cleanup::start();
@@ -695,16 +651,6 @@ fn main() {
                 })
                 .detach();
             }
-            // HYDRA_DEV_HYDRA_CLOUD=<feature>: the Hydra Cloud modal after 2s
-            if let Ok(feature) = std::env::var("HYDRA_DEV_HYDRA_CLOUD") {
-                cx.spawn(async move |cx| {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(2))
-                        .await;
-                    let _ = cx.update(|_| hydra_cloud::show(&feature));
-                })
-                .detach();
-            }
             // HYDRA_DEV_FEEDBACK=kind|details|sending|sent[-feature|-other]: the
             // feedback modal on that step (nothing is sent)
             if let Ok(state) = std::env::var("HYDRA_DEV_FEEDBACK") {
@@ -777,8 +723,7 @@ fn main() {
     pages::recompilation::shutdown();
     app::shutdown();
     services::quit::will_quit();
-    // the staged update installs on quit, last
-    services::app_update::on_exit();
+    log::logger().flush();
     #[cfg(windows)]
     services::quit::detach_window_procs();
     std::process::exit(0);

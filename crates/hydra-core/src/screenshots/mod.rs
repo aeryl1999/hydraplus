@@ -1,6 +1,6 @@
 //! The in-game screenshot service's logic: preferences, paths, the
 //! foreground match, the local store, compression for upload, the retry
-//! policy and telemetry.
+//! and policy.
 //! The app wires it to capture, input and the UI (hydra-gpui).
 
 pub mod comments;
@@ -16,7 +16,6 @@ pub mod preferences;
 pub mod retry;
 pub mod root_marker;
 pub mod store;
-pub mod telemetry;
 
 pub use local::{Draft, LocalScreenshot};
 pub use preferences::{Hotkey, ScreenshotPreferences};

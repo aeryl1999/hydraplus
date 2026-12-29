@@ -1,5 +1,4 @@
-//! Hydra's secrets, encrypted in Chromium's OSCrypt layouts. The Electron
-//! app's `safeStorage` writes the same layouts, so Hydra reads its values.
+//! Hydra's secrets, encrypted in Chromium's OSCrypt layouts.
 //!
 //! - Windows: DPAPI for the current user (CryptProtectData), stored as the
 //!   bare blob: Chromium's layout before "v10", which the Electron app reads
@@ -9,10 +8,9 @@
 //! - Linux: Chromium's "v11" layout (AES-128-CBC under a key derived with
 //!   PBKDF2-HMAC-SHA1 from a random password kept in the Secret Service, or
 //!   the secret portal's keyring in a sandbox) under the application
-//!   `hydralauncher-native`. The Electron app's values are opened with its
-//!   own password (application `hydralauncher`), which Hydra never creates.
-//!   With no Secret Service encryption is unavailable and callers store
-//!   plain values.
+//!   `hydraplus`. The official app's values are not opened: their password
+//!   is under another application. With no Secret Service encryption is
+//!   unavailable and callers store plain values.
 //! - Elsewhere (macOS): unavailable. TODO(macos): the Keychain.
 //!
 //! Records have the Electron app's shape: the value (base64 of the
@@ -299,10 +297,7 @@ mod platform {
     use super::{B64, Error, chromium, test_keys};
 
     /// Hydra's own password (`hydra_db::paths::native_user_data`'s name).
-    const NEO_APPLICATION: &str = "hydralauncher-native";
-    /// The Electron app's name, the application its OSCrypt key is kept
-    /// under.
-    const ELECTRON_APPLICATION: &str = "hydralauncher";
+    const NEO_APPLICATION: &str = "hydraplus";
     const TEST_PASSWORD: &str = "hydra-safe-storage-test";
 
     pub fn available() -> bool {
@@ -317,17 +312,15 @@ mod platform {
     }
 
     pub fn decrypt(blob: &[u8]) -> Result<Vec<u8>, Error> {
-        let (body, passwords) = if let Some(body) = blob.strip_prefix(chromium::V11) {
-            (body, vec![neo_password(), electron_password()])
+        let (body, password) = if let Some(body) = blob.strip_prefix(chromium::V11) {
+            (body, neo_password())
         } else if let Some(body) = blob.strip_prefix(chromium::V10) {
-            (body, vec![Some(chromium::BASIC_TEXT_PASSWORD)])
+            (body, Some(chromium::BASIC_TEXT_PASSWORD))
         } else {
             return Err(Error::Undecryptable);
         };
-        passwords
-            .into_iter()
-            .flatten()
-            .find_map(|password| {
+        password
+            .and_then(|password| {
                 chromium::open_cbc(&chromium::cbc_key(password), body)
                     .filter(|plain| std::str::from_utf8(plain).is_ok())
             })
@@ -340,17 +333,7 @@ mod platform {
             return Some(TEST_PASSWORD);
         }
         PASSWORD
-            .get_or_init(|| keyring_password(NEO_APPLICATION, true))
-            .as_deref()
-    }
-
-    fn electron_password() -> Option<&'static str> {
-        static PASSWORD: OnceLock<Option<String>> = OnceLock::new();
-        if test_keys() {
-            return None;
-        }
-        PASSWORD
-            .get_or_init(|| keyring_password(ELECTRON_APPLICATION, false))
+            .get_or_init(|| keyring_password(NEO_APPLICATION))
             .as_deref()
     }
 
@@ -361,9 +344,9 @@ mod platform {
         Some(B64.encode(random))
     }
 
-    /// KeyStorageLibsecret: the password kept under `application`, or (when
-    /// `create`) a new one stored there.
-    fn keyring_password(application: &str, create: bool) -> Option<String> {
+    /// KeyStorageLibsecret: the password kept under `application`, or a new
+    /// one stored there.
+    fn keyring_password(application: &str) -> Option<String> {
         let result = futures_lite::future::block_on(async {
             let keyring = oo7::Keyring::new().await?;
             let attributes = HashMap::from([("application", application)]);
@@ -377,9 +360,6 @@ mod platform {
                 {
                     return Ok(Some(password.to_string()));
                 }
-            }
-            if !create {
-                return Ok(None);
             }
             if keyring.is_locked().await? {
                 keyring.unlock().await?;

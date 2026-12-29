@@ -27,7 +27,7 @@ use crate::app::{self, tr, trans_part};
 use crate::assets::icon;
 use crate::components::button::{ButtonTheme, button};
 use crate::components::text_field::{FieldTheme, field, text_state};
-use crate::services::checkout::open_external;
+use crate::services::external::open_external;
 use crate::services::prefs;
 use crate::theme::{self, ease, hex};
 use crate::ui_thread;
@@ -103,7 +103,7 @@ pub fn open(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some("Hydra".into()),
+            title: Some("Hydra+".into()),
             appears_transparent: custom,
             traffic_light_position: None,
         }),
@@ -121,7 +121,6 @@ pub fn open(cx: &mut App) {
             focus_main(cx);
             true
         });
-        crate::services::analytics::watch(window, "window.retroachievements", cx);
         cx.new(|cx| RaWindow::new(window, cx))
     });
     match result {

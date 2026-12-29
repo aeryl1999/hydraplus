@@ -32,7 +32,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{App, Bounds, Pixels, Window};
-use hydra_analytics::Input;
 use hydra_bp_nav::input_mode::{InputMode, InputModeStore};
 use hydra_bp_nav::item_actions::{
     ClickableTargets, FocusItemActions, FocusItemActionsMeta, ItemActionTrigger,
@@ -46,9 +45,6 @@ use hydra_bp_nav::{
     LayerRegistration, NavigationNodeState, NavigationService, NodeRegistration, NodeUpdates, Rect,
     RegionRegistration, RegionUpdates, ScrollContainer, ScrollSubject, SetFocusRegionOptions,
 };
-
-use crate::analytics_names::{self, Found};
-use crate::services::analytics;
 
 pub use hydra_bp_nav::helpers::get_item_focus_target;
 pub use hydra_bp_nav::layout;
@@ -989,38 +985,17 @@ fn item_run(trigger: Option<ItemActionTrigger<'_, Handler>>) -> Option<Run> {
     }
 }
 
-/// Analytics' name of the focused item.
-fn focused_button(nav: &NavState) -> Found {
-    if !hydra_analytics::sends_usage() {
-        return Found::Skip;
-    }
-    nav.service
-        .current_focus_id()
-        .map_or(Found::Unknown, analytics_names::button)
-}
-
-/// Counts a press, before what it does (which may leave the screen).
-fn count_press(button: Found, input: Input) {
-    match button {
-        Found::Button(name) => analytics::used(name, input),
-        Found::Unknown => analytics::used(analytics_names::OTHER, input),
-        Found::Skip => {}
-    }
-}
-
 /// The focused item's primary action: the "select" cue when it was handled.
-pub fn trigger_primary(input: Input, window: &mut Window, cx: &mut App) -> bool {
+pub fn trigger_primary(window: &mut Window, cx: &mut App) -> bool {
     let clickables = clickables();
-    let (action, button) = with(|nav| {
-        let action = item_run(
+    let action = with(|nav| {
+        item_run(
             nav.item_actions
                 .trigger_primary_for_focused_item(&nav.service, &Clickables(&clickables)),
-        );
-        (action, focused_button(nav))
+        )
     });
     let handled = action.is_some();
     if handled {
-        count_press(button, input);
         audio::play(audio::Cue::Select);
     }
     run(action, window, cx);
@@ -1030,7 +1005,6 @@ pub fn trigger_primary(input: Input, window: &mut Window, cx: &mut App) -> bool 
 /// The focused item's press action for `button`.
 pub fn trigger_item_press(
     button: hydra_bp_nav::item_actions::FocusItemPressButton,
-    input: Input,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -1042,22 +1016,12 @@ pub fn trigger_item_press(
             &Clickables(&clickables),
         ))
     });
-    if action.is_some() {
-        use hydra_bp_nav::item_actions::FocusItemPressButton;
-        // Y opens an item's menu everywhere
-        let name = match button {
-            FocusItemPressButton::X => "bp_item_x",
-            FocusItemPressButton::Y => "bp_item_menu",
-        };
-        analytics::used(name, input);
-    }
     run(action, window, cx)
 }
 
 /// The focused item's hold action for `button`.
 pub fn trigger_item_hold(
     button: hydra_bp_nav::item_actions::FocusItemHoldButton,
-    input: Input,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -1069,9 +1033,6 @@ pub fn trigger_item_hold(
             &Clickables(&clickables),
         ))
     });
-    if action.is_some() {
-        analytics::used("bp_item_hold", input);
-    }
     run(action, window, cx)
 }
 
@@ -1094,48 +1055,28 @@ fn keyboard_shortcuts_active(nav: &NavState) -> bool {
             || nav.keyboard_screen_actions.press.y.is_some())
 }
 
-/// Analytics' name of a button the screen itself handles.
-fn screen_button(button: hydra_bp_nav::screen_actions::NavigationActionButton) -> &'static str {
-    use hydra_bp_nav::screen_actions::NavigationActionButton;
-    match button {
-        NavigationActionButton::A => "bp_screen_a",
-        NavigationActionButton::B => "bp_back",
-        NavigationActionButton::X => "bp_screen_x",
-        NavigationActionButton::Y => "bp_screen_y",
-        NavigationActionButton::Start => "bp_start",
-        NavigationActionButton::Select => "bp_select",
-    }
-}
-
 /// The screen's press action for `button`: the "back" cue for a handled B.
 pub fn trigger_screen_press(
     button: hydra_bp_nav::screen_actions::NavigationActionButton,
-    input: Input,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
     use hydra_bp_nav::screen_actions::{NavigationActionButton, NavigationActionMode};
-    let (typing, (handled, handler)) = with(|nav| {
+    let (handled, handler) = with(|nav| {
         if keyboard_shortcuts_active(nav) {
             let handler = match nav.keyboard_screen_actions.press.get(button) {
                 Some(ScreenActionDefinition::Handler(handler)) => (true, Some(handler.clone())),
                 _ => (false, None),
             };
-            return (true, handler);
+            return handler;
         }
         let NavState {
             screen_actions,
             service,
             ..
         } = nav;
-        let run =
-            screen_run(screen_actions.trigger_action(NavigationActionMode::Press, button, service));
-        (false, run)
+        screen_run(screen_actions.trigger_action(NavigationActionMode::Press, button, service))
     });
-    // the on-screen keyboard's own shortcuts are typing
-    if handled && !typing {
-        analytics::used(screen_button(button), input);
-    }
     if handled && button == NavigationActionButton::B {
         audio::play(audio::Cue::Back);
     }
@@ -1151,7 +1092,6 @@ pub fn trigger_screen_press(
 /// The screen's hold action for `button`.
 pub fn trigger_screen_hold(
     button: hydra_bp_nav::screen_actions::NavigationActionButton,
-    input: Input,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
@@ -1167,9 +1107,6 @@ pub fn trigger_screen_hold(
         } = nav;
         screen_run(screen_actions.trigger_action(NavigationActionMode::Hold, button, service))
     });
-    if handled {
-        analytics::used("bp_screen_hold", input);
-    }
     if let Some(handler) = handler {
         (handler.0)(window, cx);
     }

@@ -16,8 +16,8 @@ use unsupported as platform;
 use windows as platform;
 
 use binding::{
-    find_key, gamepad, overlay_toggle_binding, Backend, HotkeyBinding, HotkeyMatcher, InputBinding,
-    Modifiers, TriggerSource,
+    find_key, gamepad, overlay_toggle_binding, snapshot_binding, Backend, HotkeyBinding,
+    HotkeyMatcher, InputBinding, Modifiers, TriggerSource,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -30,6 +30,8 @@ pub struct ScreenshotInputConfig {
     pub gamepad_enabled: bool,
     pub gamepad_buttons: Vec<String>,
     pub overlay_toggle: bool,
+    /// Ctrl + F9 snapshots the running game's saves.
+    pub save_snapshot: bool,
 }
 
 pub struct ScreenshotInputEvent {
@@ -85,6 +87,7 @@ pub enum EventKind {
     Trigger,
     Stopped,
     OverlayToggle,
+    SaveSnapshot,
     OverlayPreview(OverlayPreview),
 }
 
@@ -94,6 +97,7 @@ impl EventKind {
             EventKind::Trigger => "trigger",
             EventKind::Stopped => "stopped",
             EventKind::OverlayToggle => "overlay-toggle",
+            EventKind::SaveSnapshot => "save-snapshot",
             EventKind::OverlayPreview(preview) => preview.event(),
         }
     }
@@ -240,6 +244,12 @@ impl Context {
         }
     }
 
+    pub fn emit_save_snapshot(&self, source: TriggerSource, backend: Backend) {
+        if !self.is_stopped() {
+            (self.emit)(EventKind::SaveSnapshot, source, backend);
+        }
+    }
+
     pub fn report_stopped(&self, source: TriggerSource, backend: Backend) {
         if !self.is_stopped() {
             (self.emit)(EventKind::Stopped, source, backend);
@@ -279,13 +289,15 @@ fn parse_config(config: &ScreenshotInputConfig) -> ParsedConfig {
     });
     let gamepad_mask = gamepad::combo_mask(&config.gamepad_buttons).unwrap_or(0);
     let overlay_hotkey = config.overlay_toggle.then(overlay_toggle_binding).flatten();
-    let keyboard = hotkey.is_some() || overlay_hotkey.is_some();
+    let snapshot_hotkey = config.save_snapshot.then(snapshot_binding).flatten();
+    let keyboard = hotkey.is_some() || overlay_hotkey.is_some() || snapshot_hotkey.is_some();
     let gamepad = config.gamepad_enabled && gamepad_mask != 0;
 
     ParsedConfig {
         binding: InputBinding {
             hotkey,
             overlay_hotkey,
+            snapshot_hotkey,
             gamepad_mask,
         },
         options: StartOptions { keyboard, gamepad },

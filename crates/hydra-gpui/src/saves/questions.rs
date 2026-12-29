@@ -1,0 +1,652 @@
+//! What is asked over the main window: where saves are kept (the first run,
+//! and "Change" in the settings), and which save to continue when a launch
+//! can't tell.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
+    InteractiveElement, IntoElement, KeyDownEvent, MotionDurationExt, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, millis, prelude::*, px, svg,
+};
+use gpui_elements::editable_text::EditableTextState;
+use hydra_cloud_save::local::{self, Launch, Side};
+use hydra_cloud_save::model::GameId;
+
+use super::Answer;
+use super::panel::GameSaves;
+use crate::app::{tr, tr_with};
+use crate::assets::icon;
+use crate::components::modal::{ModalAnim, ModalSpec, modal_frame_sized};
+use crate::components::text_field::{FieldTheme, text_field, text_state};
+use crate::components::{ButtonTheme, button, toast};
+use crate::theme::{self, ease, hex, white};
+use crate::ui_thread;
+
+const WIDTH: f32 = 560.;
+
+enum Question {
+    /// A game's own save settings, from the Saves page.
+    Settings {
+        title: String,
+        panel: Entity<GameSaves>,
+    },
+    Folder {
+        /// "Create new" was pressed: its name and place.
+        creating: bool,
+        location: PathBuf,
+        error: Option<SharedString>,
+    },
+    Save {
+        game: GameId,
+        title: String,
+        launch: Launch,
+        picked: usize,
+    },
+}
+
+pub struct Questions {
+    open: Option<(Question, ModalAnim)>,
+    name: Entity<EditableTextState>,
+    focus: FocusHandle,
+    opener: crate::components::focus::Opener,
+}
+
+struct QuestionsGlobal(Entity<Questions>);
+
+impl Global for QuestionsGlobal {}
+
+pub fn entity(cx: &App) -> Option<Entity<Questions>> {
+    cx.try_global::<QuestionsGlobal>().map(|g| g.0.clone())
+}
+
+/// The first run asks where saves go once the window is up.
+pub fn install(cx: &mut App) {
+    let entity = cx.new(|cx| Questions {
+        open: None,
+        name: text_state(cx),
+        focus: cx.focus_handle(),
+        opener: Default::default(),
+    });
+    cx.set_global(QuestionsGlobal(entity));
+    ui_thread::spawn(
+        "saves-first-run",
+        || {
+            // the service starts after this (`cloud_saves::init`)
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            hydra_cloud_save::ctx::try_ctx().is_some_and(|ctx| !local::settings(&ctx).asked)
+        },
+        |ask, cx| {
+            if ask {
+                ask_folder(cx);
+            }
+        },
+    );
+}
+
+fn show(question: Question, cx: &mut App) {
+    if let Some(entity) = entity(cx) {
+        entity.update(cx, |q, cx| {
+            q.open = Some((question, ModalAnim::opening()));
+            cx.notify();
+        });
+    }
+}
+
+pub(super) fn show_settings(game: GameId, title: String, cx: &mut App) {
+    if let Some(panel) = super::panel::settings_view(&game, cx) {
+        show(Question::Settings { title, panel }, cx);
+    }
+}
+
+pub fn ask_folder(cx: &mut App) {
+    let location = dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_default();
+    if let Some(entity) = entity(cx) {
+        let name = entity.read(cx).name.clone();
+        let default = tr("saves.folder_name");
+        name.update(cx, |n, cx| n.emplace(&default, cx));
+    }
+    show(
+        Question::Folder {
+            creating: false,
+            location,
+            error: None,
+        },
+        cx,
+    );
+}
+
+pub fn ask_save(game: GameId, title: String, launch: Launch, cx: &mut App) {
+    show(
+        Question::Save {
+            game,
+            title,
+            launch,
+            picked: 0,
+        },
+        cx,
+    );
+}
+
+impl Questions {
+    /// Closing is an answer too: not now, don't start the game.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        let Some((question, anim)) = self.open.as_mut() else {
+            return;
+        };
+        if anim.closing {
+            return;
+        }
+        anim.close();
+        if matches!(question, Question::Folder { .. }) {
+            std::thread::spawn(|| {
+                if let Some(ctx) = hydra_cloud_save::ctx::try_ctx()
+                    && let Err(error) = local::update_settings(&ctx, |s| s.asked = true)
+                {
+                    log::error!("[Saves] {error}");
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn folder_error(&mut self, message: SharedString, cx: &mut Context<Self>) {
+        if let Some((Question::Folder { error, .. }, _)) = self.open.as_mut() {
+            *error = Some(message);
+            cx.notify();
+        }
+    }
+
+    fn use_folder(&mut self, folder: PathBuf, create: bool, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        ui_thread::spawn(
+            "saves-folder",
+            move || match hydra_cloud_save::ctx::try_ctx() {
+                Some(ctx) => local::use_folder(&ctx, &folder, create).map(|()| folder),
+                None => Err("local_saves_no_context".into()),
+            },
+            move |result, cx| {
+                match result {
+                    Ok(folder) => {
+                        std::thread::spawn(crate::screenshots::input::restart);
+                        let _ = weak.update(cx, |q, cx| q.close(cx));
+                        toast::success(
+                            tr_with(
+                                "saves.folder_set",
+                                &[("folder", folder.to_string_lossy().as_ref().into())],
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        let _ = weak.update(cx, |q, cx| q.folder_error(super::message(&error), cx));
+                    }
+                }
+                super::panel::changed(cx);
+            },
+        );
+    }
+
+    /// The system's folder picker, then `then` with the folder.
+    fn pick(
+        &mut self,
+        then: impl FnOnce(&mut Questions, PathBuf, &mut Context<Questions>) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        ui_thread::spawn(
+            "pick-saves-folder",
+            super::panel::pick_folder,
+            move |picked, cx| {
+                if let Some(folder) = picked {
+                    let _ = weak.update(cx, |q, cx| then(q, folder, cx));
+                }
+            },
+        );
+    }
+
+    fn create(&mut self, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).as_str().trim().to_string();
+        let Some((Question::Folder { location, .. }, _)) = self.open.as_ref() else {
+            return;
+        };
+        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            self.folder_error(tr("saves.error_name"), cx);
+            return;
+        }
+        self.use_folder(location.join(name), true, cx);
+    }
+
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        let Some((Question::Save { game, .. }, _)) = self.open.as_ref() else {
+            return;
+        };
+        let game = game.clone();
+        self.close(cx);
+        cx.defer(move |cx| super::play_with(&game, answer, cx));
+    }
+
+    fn folder(
+        &self,
+        creating: bool,
+        location: &std::path::Path,
+        error: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let error = error.map(|e| {
+            div()
+                .text_size(px(theme::SMALL_SIZE))
+                .text_color(hex(theme::ERROR))
+                .child(e)
+        });
+        if creating {
+            let label = |text: SharedString| div().text_color(hex(theme::BODY)).child(text);
+            return column(16.)
+                .child(
+                    column(8.)
+                        .child(label(tr("saves.create_name")))
+                        .child(text_field(
+                            "saves-folder-name",
+                            &self.name,
+                            tr("saves.folder_name"),
+                            FieldTheme::Dark,
+                        )),
+                )
+                .child(
+                    column(8.).child(label(tr("saves.create_location"))).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(path_box(location.to_string_lossy().into_owned()))
+                            .child(
+                                button("saves-location", ButtonTheme::Outline)
+                                    .label(tr("saves.browse"))
+                                    .on_click(cx.listener(|q: &mut Questions, _, _, cx| {
+                                        q.pick(
+                                            |q, folder, cx| {
+                                                if let Some((
+                                                    Question::Folder {
+                                                        location, error, ..
+                                                    },
+                                                    _,
+                                                )) = q.open.as_mut()
+                                                {
+                                                    *location = folder;
+                                                    *error = None;
+                                                    cx.notify();
+                                                }
+                                            },
+                                            cx,
+                                        )
+                                    })),
+                            ),
+                    ),
+                )
+                .children(error)
+                .child(
+                    actions()
+                        .child(
+                            button("saves-create-back", ButtonTheme::Outline)
+                                .label(tr("saves.back"))
+                                .on_click(cx.listener(|q: &mut Questions, _, _, cx| {
+                                    q.set_creating(false, cx)
+                                })),
+                        )
+                        .child(
+                            button("saves-create", ButtonTheme::Primary)
+                                .label(tr("saves.create"))
+                                .on_click(cx.listener(|q: &mut Questions, _, _, cx| q.create(cx))),
+                        ),
+                )
+                .into_any_element();
+        }
+        let row = |title: SharedString, text: SharedString, action: gpui::Stateful<gpui::Div>| {
+            div()
+                .py(px(14.))
+                .border_t_1()
+                .border_color(theme::border())
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(hex(theme::MUTED))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(theme::HINT_SIZE))
+                                .text_color(hex(theme::BODY))
+                                .child(text),
+                        ),
+                )
+                .child(action)
+        };
+        column(0.)
+            .child(row(
+                tr("saves.create_title"),
+                tr("saves.create_text"),
+                button("saves-new", ButtonTheme::Primary)
+                    .label(tr("saves.create"))
+                    .on_click(cx.listener(|q: &mut Questions, _, _, cx| q.set_creating(true, cx))),
+            ))
+            .child(row(
+                tr("saves.open_title"),
+                tr("saves.open_text"),
+                button("saves-open", ButtonTheme::Outline)
+                    .label(tr("saves.open"))
+                    .on_click(cx.listener(|q: &mut Questions, _, _, cx| {
+                        q.pick(|q, folder, cx| q.use_folder(folder, false, cx), cx)
+                    })),
+            ))
+            .child(row(
+                tr("saves.not_now"),
+                tr("saves.not_now_text"),
+                button("saves-skip", ButtonTheme::Outline)
+                    .label(tr("saves.skip"))
+                    .on_click(cx.listener(|q: &mut Questions, _, _, cx| q.close(cx))),
+            ))
+            .children(error)
+            .into_any_element()
+    }
+
+    fn set_creating(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some((
+            Question::Folder {
+                creating, error, ..
+            },
+            _,
+        )) = self.open.as_mut()
+        {
+            *creating = on;
+            *error = None;
+            cx.notify();
+        }
+    }
+
+    fn sides(&self, sides: &[Side], picked: usize, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = sides.get(picked);
+        let from = chosen.and_then(|s| s.id.clone());
+        let label = match chosen {
+            Some(side) => tr_with(
+                "saves.continue_with",
+                &[("device", side.device_name.as_str().into())],
+            ),
+            None => tr("saves.continue"),
+        };
+        column(16.)
+            .child(
+                div()
+                    .text_color(hex(theme::BODY))
+                    .child(tr("saves.which_text")),
+            )
+            .child(
+                column(8.).children(sides.iter().enumerate().map(|(i, side)| {
+                    let on = i == picked;
+                    div()
+                        .id(SharedString::from(format!("saves-side-{i}")))
+                        .p(px(14.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if on {
+                            hex(theme::MUTED)
+                        } else {
+                            theme::border()
+                        })
+                        .bg(white(if on { 0.06 } else { 0.02 }))
+                        .transitions(|t| {
+                            t.bg(millis(200).with_easing(ease))
+                                .border_color(millis(200).with_easing(ease))
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                            if let Some((Question::Save { picked, .. }, _)) = q.open.as_mut() {
+                                *picked = i;
+                                cx.notify();
+                            }
+                        }))
+                        .map(crate::components::focus::keyboard_button)
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .child(
+                            svg()
+                                .path(icon("ph-monitor"))
+                                .size(px(20.))
+                                .flex_none()
+                                .text_color(hex(theme::MUTED)),
+                        )
+                        .child(side_text(side))
+                })),
+            )
+            .child(
+                actions().child(self.dont_start(cx)).child(
+                    button("saves-continue", ButtonTheme::Primary)
+                        .label(label)
+                        .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                            q.answer(Answer::From(from.clone()), cx)
+                        })),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn dont_start(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        button("saves-dont-start", ButtonTheme::Outline)
+            .label(tr("saves.dont_start"))
+            .on_click(cx.listener(|q: &mut Questions, _, _, cx| q.close(cx)))
+    }
+
+    /// One snapshot, and two ways to go on.
+    #[allow(clippy::too_many_arguments)]
+    fn one(
+        &self,
+        text: SharedString,
+        side: &Side,
+        other: (SharedString, Answer),
+        main: Option<(SharedString, Answer)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (other_label, other) = other;
+        let other_theme = if main.is_some() {
+            ButtonTheme::Outline
+        } else {
+            ButtonTheme::Primary
+        };
+        column(16.)
+            .child(div().text_color(hex(theme::BODY)).child(text))
+            .child(
+                div()
+                    .p(px(14.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme::border())
+                    .child(side_text(side)),
+            )
+            .child(
+                actions()
+                    .child(self.dont_start(cx))
+                    .child(
+                        button("saves-other", other_theme)
+                            .label(other_label)
+                            .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                                q.answer(other.clone(), cx)
+                            })),
+                    )
+                    .children(main.map(|(label, answer)| {
+                        button("saves-main", ButtonTheme::Primary)
+                            .label(label)
+                            .on_click(cx.listener(move |q: &mut Questions, _, _, cx| {
+                                q.answer(answer.clone(), cx)
+                            }))
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+fn column(gap: f32) -> gpui::Div {
+    div().flex().flex_col().gap(px(gap))
+}
+
+fn actions() -> gpui::Div {
+    div().flex().justify_end().gap(px(8.))
+}
+
+fn side_text(side: &Side) -> gpui::Div {
+    column(2.)
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_color(hex(theme::MUTED))
+                .child(side.device_name.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(theme::HINT_SIZE))
+                .text_color(hex(theme::BODY))
+                .child(format!(
+                    "{} · {}",
+                    super::when(&side.at),
+                    super::side_details(side)
+                )),
+        )
+}
+
+pub(super) fn path_box(text: String) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(40.))
+        .px(px(9.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::border())
+        .bg(hex(theme::DARK_BACKGROUND))
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(theme::BUTTON_SIZE))
+        .text_color(hex(0xdadbe1))
+        .child(text)
+}
+
+impl Render for Questions {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        if self.open.as_ref().is_some_and(|(_, anim)| anim.done(now)) {
+            self.open = None;
+        }
+        let name_focus = gpui::Focusable::focus_handle(self.name.read(cx), cx);
+        let Some((question, anim)) = self.open.as_ref() else {
+            let own = self.focus.clone();
+            self.opener.give_back(&[&own, &name_focus], window, cx);
+            return div().into_any_element();
+        };
+        if anim.running(now) {
+            window.request_animation_frame();
+        }
+        if !anim.closing && !self.focus.contains_focused(window, cx) {
+            self.opener.take(&self.focus, window, cx);
+            window.focus(&self.focus, cx);
+        }
+        let (title, description, body) = match question {
+            Question::Settings { title, panel } => (
+                tr("saves.window_title"),
+                Some(title.clone().into()),
+                panel.clone().into_any_element(),
+            ),
+            Question::Folder {
+                creating,
+                location,
+                error,
+            } => (
+                tr("saves.where"),
+                Some(tr("saves.where_text")),
+                self.folder(*creating, location, error.clone(), cx),
+            ),
+            Question::Save {
+                title,
+                launch,
+                picked,
+                ..
+            } => {
+                let game = [("game", title.as_str().into())];
+                match launch {
+                    Launch::Missing(side) => (
+                        tr_with("saves.missing", &game),
+                        None,
+                        self.one(
+                            tr("saves.missing_text"),
+                            side,
+                            (tr("saves.start_over"), Answer::From(None)),
+                            Some((tr("saves.restore"), Answer::From(side.id.clone()))),
+                            cx,
+                        ),
+                    ),
+                    Launch::Arriving(side) => (
+                        tr_with("saves.arriving", &game),
+                        None,
+                        self.one(
+                            tr("saves.arriving_text"),
+                            side,
+                            (tr("saves.start_anyway"), Answer::GoAhead),
+                            None,
+                            cx,
+                        ),
+                    ),
+                    Launch::Choose(sides) => (
+                        tr_with("saves.which", &game),
+                        None,
+                        self.sides(sides, *picked, cx),
+                    ),
+                    Launch::Ready => return div().into_any_element(),
+                }
+            }
+        };
+        let weak = cx.entity().downgrade();
+        let frame = modal_frame_sized(
+            "saves-question",
+            ModalSpec {
+                title,
+                description,
+                large: false,
+                no_padding: false,
+                count: None,
+            },
+            Some(WIDTH),
+            anim,
+            now,
+            body,
+            move |_, cx| {
+                let _ = weak.update(cx, |q, cx| q.close(cx));
+            },
+        );
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|q: &mut Questions, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    q.close(cx);
+                }
+            }))
+            .child(frame)
+            .into_any_element()
+    }
+}

@@ -23,7 +23,13 @@ static HASHING_POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 fn hashing_pool() -> &'static rayon::ThreadPool {
     HASHING_POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
-            .num_threads(MAX_CONCURRENT_HASHES)
+            // a quarter of the CPU: a game may be running
+            .num_threads(
+                std::thread::available_parallelism()
+                    .map_or(1, |n| n.get() / 4)
+                    .clamp(1, MAX_CONCURRENT_HASHES),
+            )
+            .start_handler(|_| crate::lower_priority())
             .thread_name(|index| format!("cloud-save-hash-{index}"))
             .build()
             .expect("failed to create cloud save hashing pool")

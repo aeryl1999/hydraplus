@@ -1032,7 +1032,9 @@ impl HttpDownloader {
             .resolved_filename
             .clone()
             .or_else(|| filename.map(str::to_string))
-            .or_else(|| filename::filename_from_path(url));
+            .or_else(|| filename::filename_from_path(url))
+            // a record saved before names were checked may hold ".."
+            .filter(|name| crate::removal::inside(save_path, Path::new(name)).is_some());
         let used_fallback = extracted.is_none();
         let name = extracted.unwrap_or_else(|| "download".into());
         s.folder_name = name.clone();

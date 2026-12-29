@@ -123,7 +123,7 @@ pub fn open_recap() {
         let url = refresh_token
             .and_then(|refresh| signed_in_url(&api, &refresh))
             .unwrap_or_else(|| RECAP_URL.to_string());
-        crate::services::checkout::open_external(&url);
+        crate::services::external::open_external(&url);
     });
 }
 

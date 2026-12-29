@@ -382,72 +382,6 @@ impl ProfilePage {
             )
     }
 
-    /// A stat the profile hides: the link opens the Hydra Cloud modal on `feature`.
-    fn stat_link(
-        title: SharedString,
-        link: SharedString,
-        feature: &'static str,
-    ) -> gpui::Stateful<Div> {
-        Self::stat_row(&title)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .h(px(18.))
-                    .text_size(px(theme::HINT_SIZE))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(hex(theme::MUTED))
-                    // h3.user-stats__list-title
-                    .map(|d| {
-                        crate::custom_theme::apply::text(d, crate::custom_theme::slot::CONTENT_H3)
-                    })
-                    .map(|d| {
-                        crate::custom_theme::apply::text(
-                            d,
-                            crate::custom_theme::slot::USER_STATS_TITLE,
-                        )
-                    })
-                    .child(title),
-            )
-            .child(
-                // button.user-stats__link > small.user-stats__link--warning
-                div()
-                    .id(SharedString::from(format!("profile-stat-link-{feature}")))
-                    .map(crate::components::focus::keyboard_button)
-                    .h(px(20.))
-                    .flex()
-                    .items_center()
-                    .text_size(px(11.67))
-                    .text_color(hex(theme::WARNING))
-                    .cursor_pointer()
-                    .map(|d| {
-                        crate::custom_theme::apply::surface(
-                            d,
-                            crate::custom_theme::slot::USER_STATS_LINK,
-                            0.,
-                        )
-                    })
-                    .hover(|s| {
-                        crate::custom_theme::apply::hover(
-                            s.underline(),
-                            crate::custom_theme::slot::USER_STATS_LINK,
-                        )
-                    })
-                    .on_click(move |_, _, _| crate::hydra_cloud::show(feature))
-                    .child(
-                        div()
-                            .map(|d| {
-                                crate::custom_theme::apply::text(
-                                    d,
-                                    crate::custom_theme::slot::USER_STATS_LINK_LABEL,
-                                )
-                            })
-                            .child(link),
-                    ),
-            )
-    }
-
     pub(super) fn render_rail(
         &mut self,
         now: Instant,
@@ -478,40 +412,26 @@ impl ProfilePage {
         if let Some(stats) = self.stats.clone() {
             let mut body = div().p(px(16.)).flex().flex_col().gap(px(16.));
             let sum = stats.get("unlockedAchievementSum").filter(|v| !v.is_null());
-            if me || sum.is_some() {
-                body = body.child(match sum.and_then(Value::as_f64) {
-                    Some(n) => Self::stat_item(
-                        tr("user_profile.achievements_unlocked"),
-                        "trophy",
-                        16.,
-                        format!("{} {}", n as i64, tr("user_profile.achievements")),
-                        String::new(),
-                    ),
-                    None => Self::stat_link(
-                        tr("user_profile.achievements_unlocked"),
-                        tr("user_profile.show_achievements_on_profile"),
-                        "achievements",
-                    ),
-                });
+            if let Some(n) = sum.and_then(Value::as_f64) {
+                body = body.child(Self::stat_item(
+                    tr("user_profile.achievements_unlocked"),
+                    "trophy",
+                    16.,
+                    format!("{} {}", n as i64, tr("user_profile.achievements")),
+                    String::new(),
+                ));
             }
             let points = stats
                 .get("achievementsPointsEarnedSum")
                 .filter(|v| !v.is_null());
-            if me || points.is_some() {
-                body = body.child(match points {
-                    Some(p) => Self::stat_item(
-                        tr("user_profile.earned_points"),
-                        "hydra-source",
-                        20.,
-                        format_number(num(p, "value")),
-                        percentile(p),
-                    ),
-                    None => Self::stat_link(
-                        tr("user_profile.earned_points"),
-                        tr("user_profile.show_points_on_profile"),
-                        "achievements-points",
-                    ),
-                });
+            if let Some(p) = points {
+                body = body.child(Self::stat_item(
+                    tr("user_profile.earned_points"),
+                    "hydra-source",
+                    20.,
+                    format_number(num(p, "value")),
+                    percentile(p),
+                ));
             }
             let playtime = stats
                 .get("totalPlayTimeInSeconds")

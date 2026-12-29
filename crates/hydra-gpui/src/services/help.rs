@@ -81,7 +81,7 @@ pub fn article_url(language: &str, key: &str) -> Option<String> {
 pub fn open_article(key: &str) {
     let language = crate::app::i18n().language().to_string();
     match article_url(&language, key) {
-        Some(url) => crate::services::checkout::open_external(&url),
+        Some(url) => crate::services::external::open_external(&url),
         None => log::warn!("No help article for {key}"),
     }
 }

@@ -21,8 +21,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, px,
 };
 
-use hydra_analytics::Input;
-
 use crate::components::menu_keys::{MenuKey, MenuKeys};
 pub use crate::components::menu_surface::Align;
 use crate::components::menu_surface::{self, Lead, Motion, Row, Trail};
@@ -218,7 +216,7 @@ impl Dropdowns {
     }
 
     /// Picks item `index` (a click, or Enter / Space on the highlight).
-    fn choose(&mut self, index: usize, input: Input, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.current.as_ref().filter(|o| !o.motion.closing()) else {
             return;
         };
@@ -226,9 +224,6 @@ impl Dropdowns {
             return;
         };
         let (id, on_choose) = (item.id, open.on_choose.clone());
-        if hydra_analytics::sends_usage() {
-            crate::services::analytics::used(crate::analytics_names::menu_item(id), input);
-        }
         self.close(window, cx);
         on_choose(id, window, cx);
     }
@@ -250,7 +245,7 @@ impl Dropdowns {
             .map(|item| (item.label.as_ref(), !item.disabled))
             .collect();
         match open.keys.key(key, text, &items, true) {
-            MenuKey::Pick(index) => self.choose(index, Input::Keyboard, window, cx),
+            MenuKey::Pick(index) => self.choose(index, window, cx),
             MenuKey::Moved => cx.notify(),
             MenuKey::Handled => {}
             MenuKey::Unhandled => return false,
@@ -315,63 +310,56 @@ impl Render for Dropdowns {
                 .items
                 .iter()
                 .any(|item| item.icon.is_some() || item.image.is_some());
-        let rows: Vec<gpui::AnyElement> = open
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let lead = if let Some(image) = item.image.clone() {
-                    Lead::Image(image)
-                } else if let Some(glyph) = item.icon {
-                    if item.color_icon {
-                        Lead::ColorIcon(glyph)
+        let rows: Vec<gpui::AnyElement> =
+            open.items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let lead = if let Some(image) = item.image.clone() {
+                        Lead::Image(image)
+                    } else if let Some(glyph) = item.icon {
+                        if item.color_icon {
+                            Lead::ColorIcon(glyph)
+                        } else {
+                            Lead::Icon(glyph)
+                        }
+                    } else if has_lead {
+                        Lead::Blank
                     } else {
-                        Lead::Icon(glyph)
+                        Lead::None
+                    };
+                    let mut r = Row::new(item.label.clone())
+                        .lead(lead)
+                        .highlighted(highlight == Some(i))
+                        .danger(item.danger)
+                        .disabled(item.disabled);
+                    if choice {
+                        r = r.checked(item.checked);
                     }
-                } else if has_lead {
-                    Lead::Blank
-                } else {
-                    Lead::None
-                };
-                let mut r = Row::new(item.label.clone())
-                    .lead(lead)
-                    .highlighted(highlight == Some(i))
-                    .danger(item.danger)
-                    .disabled(item.disabled);
-                if choice {
-                    r = r.checked(item.checked);
-                }
-                if let Some(count) = item.count.clone() {
-                    r = r.trail(Trail::Count(count));
-                }
-                let el = menu_surface::row(SharedString::from(format!("dropdown-item-{i}")), r);
-                if closing || item.disabled {
-                    return el.into_any_element();
-                }
-                el
-                    // the item under the pointer takes the highlight
-                    .on_hover(
-                        cx.listener(move |d: &mut Dropdowns, hovered: &bool, _, cx| {
-                            if let Some(open) = d.current.as_mut()
-                                && open.keys.hover(i, *hovered)
-                            {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_click(cx.listener(
-                        move |d: &mut Dropdowns, ev: &gpui::ClickEvent, window, cx| {
-                            let input = if ev.is_keyboard() {
-                                Input::Keyboard
-                            } else {
-                                Input::Mouse
-                            };
-                            d.choose(i, input, window, cx);
-                        },
-                    ))
-                    .into_any_element()
-            })
-            .collect();
+                    if let Some(count) = item.count.clone() {
+                        r = r.trail(Trail::Count(count));
+                    }
+                    let el = menu_surface::row(SharedString::from(format!("dropdown-item-{i}")), r);
+                    if closing || item.disabled {
+                        return el.into_any_element();
+                    }
+                    el
+                        // the item under the pointer takes the highlight
+                        .on_hover(
+                            cx.listener(move |d: &mut Dropdowns, hovered: &bool, _, cx| {
+                                if let Some(open) = d.current.as_mut()
+                                    && open.keys.hover(i, *hovered)
+                                {
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .on_click(cx.listener(move |d: &mut Dropdowns, _, window, cx| {
+                            d.choose(i, window, cx)
+                        }))
+                        .into_any_element()
+                })
+                .collect();
         let min_w = if open.match_trigger {
             f32::from(open.anchor.size.width)
         } else {

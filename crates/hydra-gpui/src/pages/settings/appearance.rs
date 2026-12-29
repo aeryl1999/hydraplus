@@ -192,7 +192,7 @@ impl SettingsPage {
                         .glyph("globe", 16.)
                         .label(tr("settings.web_store"))
                         .on_click(|_, _, _| {
-                            crate::services::checkout::open_external(store::STORE_URL)
+                            crate::services::external::open_external(store::STORE_URL)
                         }),
                 )
                 .child(

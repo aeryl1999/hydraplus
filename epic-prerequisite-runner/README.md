@@ -1,21 +1,17 @@
 # Epic prerequisite supervisor
 
-This small Windows PE runs inside the game's Proton prefix. It does not receive Epic credentials. The launcher passes one Windows path to a private UTF-8 JSON request:
+A small Windows program that runs an Epic game's prerequisite installer inside
+the game's Proton prefix. It gets no Epic credentials. Its one argument is the
+Windows path of a UTF-8 JSON request; `tests/protocol.rs` shows the fields and
+what is refused. `--probe` alone does nothing and exits zero, to set up Proton.
 
-```json
-{
-  "schemaVersion": 1,
-  "kind": "exe",
-  "executable": "C:\\Game\\setup.exe",
-  "args": [],
-  "cwd": "C:\\Game",
-  "nonce": "attempt-id",
-  "resultPath": "C:\\Private\\result.json"
-}
-```
+`kind` is `exe`, `msi` (run through the system's `msiexec.exe /i`) or `reboot`
+(`wineboot.exe -r`). There is no shell and no caller-chosen reboot command.
 
-The request and result must share a private directory. `kind: "msi"` resolves `msiexec.exe` through `GetSystemDirectoryW` and prepends `/i`; `kind: "reboot"` requires an empty executable and argument array and resolves `wineboot.exe -r` internally. No command shell or caller-selected reboot command is accepted.
+The installer joins a job before it can start children. The result is written
+once the whole job has ended, and holds the installer's full exit code. A zero
+exit of this program only means the result was written. Killing it kills the
+job and writes nothing.
 
-The root starts suspended and joins a job before it can spawn children. The supervisor waits for the root and every member of that job, then atomically publishes `{schemaVersion:1,nonce,exitCode}`. `exitCode` is the complete Windows DWORD, including failures. The helper's own zero exit only means this result was published; the launcher decides whether the installer succeeded. Closing or killing the supervisor kills its job and does not publish a result. An isolated `--probe` invocation exits zero without reading or writing a request, for the initial Proton bootstrap.
-
-On Linux, install the Rust `x86_64-pc-windows-gnu` target and `gcc-mingw-w64-x86-64`, then run `tools/package/build-epic-prerequisite-runner.sh`. It builds locked dependencies without the PE timestamp, checks the result is a PE file and copies it to `binaries/epic-prerequisite-runner/x64` (gitignored), where Hydra's debug builds and `package-linux.sh` find it.
+To build it on Linux, install the Rust `x86_64-pc-windows-gnu` target and
+`gcc-mingw-w64-x86-64`, then run `tools/package/build-epic-prerequisite-runner.sh`.

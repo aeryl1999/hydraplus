@@ -127,7 +127,7 @@ impl ChatWindow {
     /// Trusted https hosts open right away, others ask first.
     pub(super) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
         if chat::is_trusted_link(url, &trusted_hosts()) {
-            crate::services::checkout::open_external(url);
+            crate::services::external::open_external(url);
             return;
         }
         let host = chat::parse_web_url(url)
@@ -157,7 +157,7 @@ impl ChatWindow {
                 );
             }
         }
-        crate::services::checkout::open_external(&l.url);
+        crate::services::external::open_external(&l.url);
         self.close_leaving(cx);
     }
 

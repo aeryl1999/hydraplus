@@ -949,64 +949,7 @@ fn dolphin_platform_label(platform: &str) -> Option<&'static str> {
 fn cloud_saves_section(system: &str, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let width = CLOUD_WIDTH.with(|w| w.get());
     if !super::subscribed(cx) {
-        let (columns, cell) = cloud_columns(width, 4);
-        let preview = grid(
-            (0..4).map(|_| cloud_card(None, system)).collect(),
-            columns,
-            cell,
-            16.,
-            40.,
-        );
-        return Some(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(40.))
-                .child(measure(&CLOUD_WIDTH))
-                .child(section_header(
-                    t("cloud_saves_section_title"),
-                    Some(t("cloud_saves_section_description")),
-                    Vec::new(),
-                ))
-                .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        // __cloud-locked-preview: blur(6px) isn't available; the 0.5 stays
-                        .child(div().opacity(0.5).child(preview))
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .p(px(24.))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(16.))
-                                .child(glyph("lock-24", 24., hex(theme::BODY)))
-                                .child(
-                                    div()
-                                        .max_w(px(360.))
-                                        .text_center()
-                                        .text_size(px(16.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(hex(theme::MUTED))
-                                        .child(crate::app::tr(
-                                            "hydra_cloud.hydra_cloud_feature_found",
-                                        )),
-                                )
-                                .child(
-                                    button("cloud-locked-learn-more", ButtonTheme::Outline)
-                                        .glyph("hydra-logo", 16.)
-                                        .label(crate::app::tr("hydra_cloud.learn_more"))
-                                        .on_click(|_, _, _| crate::hydra_cloud::show("backup")),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        );
+        return None;
     }
     let (saves, refreshing) = with(|s| (s.detail.cloud.clone(), s.detail.cloud_refreshing));
     if saves.is_empty() {

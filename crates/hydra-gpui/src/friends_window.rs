@@ -164,7 +164,6 @@ pub fn open(add_mode: bool, cx: &mut App) {
             OPEN.with(|o| o.borrow_mut().take());
             true
         });
-        crate::services::analytics::watch(window, "window.friends", cx);
         cx.new(|cx| {
             cx.observe_window_activation(window, |w: &mut FriendsWindow, window, cx| {
                 w.active = window.is_window_active();

@@ -2,16 +2,15 @@
 //!
 //! - Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value
 //!   `Hydra` = `"<exe>"` plus ` --hidden` when "start minimized" is on.
-//! - Linux: `~/.config/autostart/Hydra.desktop` (`Exec=<exe> --hidden`).
+//! - Linux: `~/.config/autostart/Hydra+.desktop` (`Exec=<exe> --hidden`).
 //! - macOS: a login item through System Events (`hidden` property).
 //!
 //! Dev builds don't touch the OS: a login item pointing at `target\debug`
 //! would outlive the checkout. `HYDRA_TEST_AUTO_LAUNCH=1` lifts that for
 //! testing.
 
-/// The login items' name, the same one the Electron app used, so both apps
-/// write the same entry.
-pub const APP_NAME: &str = "Hydra";
+/// The login items' name.
+pub const APP_NAME: &str = "Hydra+";
 
 #[cfg(windows)]
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -27,9 +26,6 @@ const STARTUP_APPROVED_KEY: &str =
 fn packaged() -> bool {
     if std::env::var_os("HYDRA_TEST_AUTO_LAUNCH").is_some() {
         return true;
-    }
-    if super::pr_builds::running().is_some() {
-        return false;
     }
     let Ok(exe) = std::env::current_exe() else {
         return false;

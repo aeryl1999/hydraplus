@@ -24,11 +24,6 @@
 //!
 //! [`init`] also logs panics (with a backtrace) and, on Windows, unhandled
 //! native exceptions to `error.txt`.
-//!
-//! [`set_hooks`] tells the analytics where errors, panics and crashes happen:
-//! the place in the code, and for an error the code read from its text (an
-//! HTTP status, an OS error number, ...), never the text itself. Errors of every
-//! scope above count, except the network log's.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -64,28 +59,6 @@ pub fn logs_dir_name() -> &'static str {
     } else {
         "logs"
     }
-}
-
-/// What the analytics are told. The panic hook, the exception filter and the
-/// signal handler call theirs while the process may be dying, so these must not
-/// wait for anything.
-pub struct Hooks {
-    /// An error was logged by Hydra's own code: its file, its line and its
-    /// text (the analytics only read a code from it).
-    pub error: fn(&str, u32, &str),
-    /// A panic: its file and line, and the captured backtrace.
-    pub panic: fn(&str, u32, &str),
-    /// Windows: an unhandled native exception's code.
-    pub exception: fn(u32),
-    /// Unix: a fatal signal's name.
-    pub signal: fn(&'static str),
-}
-
-static HOOKS: OnceLock<Hooks> = OnceLock::new();
-
-/// The first call wins.
-pub fn set_hooks(hooks: Hooks) {
-    let _ = HOOKS.set(hooks);
 }
 
 struct OpenFile {
@@ -143,16 +116,6 @@ impl Log for Logger {
             return;
         };
         let text = record.args().to_string();
-        // Every scope of Hydra's own but the network log: it records each
-        // request that failed, and the code that made the request logs the
-        // failure itself.
-        if record.level() == Level::Error
-            && scope != SCOPE_NETWORK
-            && let Some(hooks) = HOOKS.get()
-            && let (Some(file), Some(line)) = (record.file(), record.line())
-        {
-            (hooks.error)(file, line, &text);
-        }
         let Some(sink) = SINK.get() else {
             return;
         };
@@ -323,11 +286,6 @@ fn install_panic_hook() {
         crash_line(&format!(
             "Unhandled panic in thread '{name}' at {location}: {message}{EOL}{backtrace}"
         ));
-        if let Some(hooks) = HOOKS.get()
-            && let Some(at) = info.location()
-        {
-            (hooks.panic)(at.file(), at.line(), &backtrace.to_string());
-        }
         previous(info);
     }));
 }
@@ -375,9 +333,6 @@ mod windows_crash {
                 .map(|r| (r.code, r.address as usize))
                 .unwrap_or_default()
         };
-        if let Some(hooks) = super::HOOKS.get() {
-            (hooks.exception)(code);
-        }
         super::crash_line(&format!(
             "Unhandled native exception 0x{code:08X} at 0x{address:X}"
         ));
@@ -434,9 +389,6 @@ mod unix_crash {
 
     extern "C" fn on_signal(signal: libc::c_int) {
         if !FIRED.swap(true, Ordering::SeqCst) {
-            if let Some(hooks) = super::HOOKS.get() {
-                (hooks.signal)(name(signal));
-            }
             let thread = std::thread::current();
             let backtrace = std::backtrace::Backtrace::force_capture();
             super::crash_line(&format!(

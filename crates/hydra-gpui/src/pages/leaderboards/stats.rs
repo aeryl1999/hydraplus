@@ -24,7 +24,8 @@ use crate::components::skeleton::skeleton;
 use crate::components::{ButtonTheme, button};
 use crate::theme::{self, hex, white};
 
-const HEAT_GAP: f32 = 6.0;
+const HEAT_GAP: f32 = hydra_core::leaderboards::HEATMAP_GAP as f32;
+const HEAT_LABELS: f32 = hydra_core::leaderboards::HEATMAP_DAY_LABELS_WIDTH as f32;
 
 fn heat_color(level: u8) -> gpui::Rgba {
     match level {
@@ -1043,7 +1044,7 @@ impl LeaderboardsPage {
         let _ = &i18n;
         let tip = hover.filter(|&i| !cells[i].is_future).map(|i| {
             let summary = cell_summary(&cells[i], &language);
-            let cx_ = 36.0 + (i / 7) as f32 * step + cell / 2.0;
+            let cx_ = HEAT_LABELS + (i / 7) as f32 * step + cell / 2.0;
             let cy = 18.0 + (i % 7) as f32 * step;
             let below = i % 7 < 2;
             (summary, cx_, cy, below)
@@ -1058,7 +1059,7 @@ impl LeaderboardsPage {
         let grid = div()
             .id("heat-grid")
             .absolute()
-            .left(px(36.))
+            .left(px(HEAT_LABELS))
             .top(px(18.))
             .w(px(grid_w))
             .h(px(grid_h))
@@ -1153,7 +1154,7 @@ impl LeaderboardsPage {
             .children(months.iter().map(|(week, date)| {
                 div()
                     .absolute()
-                    .left(px(36.0 + *week as f32 * step))
+                    .left(px(HEAT_LABELS + *week as f32 * step))
                     .top_0()
                     .h(px(14.))
                     .text_size(px(theme::TINY_SIZE))

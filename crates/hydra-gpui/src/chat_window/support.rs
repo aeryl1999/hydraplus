@@ -999,7 +999,7 @@ impl ChatWindow {
                         .transitions(|t| t.border_color(millis(200).with_easing(ease)))
                         .hover(|s| s.border_color(white(0.3)))
                         // the support team's own server: no leaving prompt
-                        .on_click(move |_, _, _| crate::services::checkout::open_external(&url))
+                        .on_click(move |_, _, _| crate::services::external::open_external(&url))
                 })
                 .child(super::attach::file_glyph(&file, 20.))
                 .child(super::attach::file_label(&file))

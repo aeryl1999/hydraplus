@@ -525,6 +525,12 @@ mod tests {
         let (db, origin) =
             crate::import::open_or_import(&native, Some(electron.as_path()), "db").unwrap();
         assert_eq!(origin, crate::import::Origin::Existing);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&native).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
         assert_eq!(games(&db), 1);
         drop(db);
         std::fs::remove_dir_all(&root).unwrap();

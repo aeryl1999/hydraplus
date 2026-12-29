@@ -27,7 +27,6 @@ const DOWNLOAD_DIRECTORIES_CONTROLS_REGION_ID: &str = "download-directories-cont
 const DOWNLOAD_DIRECTORIES_DISKS_REGION_ID: &str = "download-directories-disks-region";
 pub const LANGUAGE_SECTION_BUTTON_ID: &str = "language-section-button";
 const BEHAVIOR_SECTION_REGION_ID: &str = "behavior-section-region";
-const USAGE_ANALYTICS_ID: &str = "usage-analytics";
 /// The most download folders.
 const MAX_DOWNLOAD_DIRECTORIES: usize = 5;
 
@@ -425,8 +424,8 @@ fn directories_section(state: &GeneralState, width: f32, window: &mut Window) ->
     )
 }
 
-/// The language section: the description's "Contribute!" link and the
-/// language row (a full-width secondary small button: flag, name, caret).
+/// The language section: the language
+/// row (a full-width secondary small button: flag, name, caret).
 fn language_section(window: &mut Window) -> AnyElement {
     let _ = window;
     let language = crate::app::preferences()
@@ -437,30 +436,6 @@ fn language_section(window: &mut Window) -> AnyElement {
     let (name, flag) = language_option(&language);
     let focus_visible = nav::is_focus_visible(LANGUAGE_SECTION_BUTTON_ID);
     let pointer = nav::pointer_events();
-    let description = div()
-        .flex()
-        .flex_wrap()
-        .child(crate::big_picture::components::exact(
-            "Don't see your language on the list?",
-        ))
-        .child("\u{a0}")
-        .child(
-            div()
-                .id("language-section-contribute")
-                .opacity(0.85)
-                .underline()
-                .when(pointer, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.opacity(1.))
-                        .on_click(|_, _, _| {
-                            crate::services::checkout::open_external(
-                                "https://github.com/hydralauncher/hydra",
-                            )
-                        })
-                })
-                .child("Contribute!"),
-        )
-        .into_any_element();
     let row = div()
         .id(LANGUAGE_SECTION_BUTTON_ID)
         .relative()
@@ -532,7 +507,7 @@ fn language_section(window: &mut Window) -> AnyElement {
         .on_click(Handler::new(|_, cx| super::language_modal::open(cx)))
         .wrap(row)
         .into_any_element();
-    settings_section("Language", description, Some(button))
+    settings_section("Language", div().into_any_element(), Some(button))
 }
 
 /// A language's flag.
@@ -595,9 +570,6 @@ fn behavior_section() -> AnyElement {
     let prefs = crate::app::preferences();
     let flag = |key: &str| prefs.get(key).and_then(Value::as_bool).unwrap_or(false);
     let run_at_startup = flag("runAtStartup");
-    let usage_analytics = prefs
-        .as_object()
-        .is_none_or(crate::services::analytics::enabled);
     // (focus id, label, checked, disabled, preference key)
     let mut items: Vec<(&str, &str, bool, bool, &str)> = vec![
         (
@@ -637,17 +609,6 @@ fn behavior_section() -> AnyElement {
         false,
         "launchToLibraryPage",
     ));
-    // usage analytics, with its description
-    let usage_label = crate::app::tr("settings.usage_analytics");
-    if crate::services::analytics::available() {
-        items.push((
-            USAGE_ANALYTICS_ID,
-            &usage_label,
-            usage_analytics,
-            false,
-            crate::services::analytics::PREF,
-        ));
-    }
     let focusable: Vec<&str> = items.iter().filter(|i| !i.3).map(|i| i.0).collect();
     let content = Group::vertical(BEHAVIOR_SECTION_REGION_ID).scope(|| {
         let boxes: Vec<AnyElement> = items
@@ -673,12 +634,8 @@ fn behavior_section() -> AnyElement {
                     );
                 }
                 let key = key.to_string();
-                let mut checkbox =
+                let checkbox =
                     Checkbox::new(id, checked).label(crate::big_picture::components::exact(label));
-                if id == USAGE_ANALYTICS_ID {
-                    checkbox = checkbox
-                        .secondary_text(crate::app::tr("settings.usage_analytics_description"));
-                }
                 checkbox
                     .block(true)
                     .disabled(disabled)

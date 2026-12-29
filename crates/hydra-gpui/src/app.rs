@@ -28,7 +28,7 @@ pub struct Core {
     pub api: Arc<HydraApi>,
     pub(crate) i18n: RefCell<Rc<I18n>>,
     pub loader: Loader,
-    /// `<userData>` of this app (`hydralauncher-native`, or `HYDRA_USER_DATA`).
+    /// `<userData>` of this app (`hydraplus`, or `HYDRA_USER_DATA`).
     pub native_dir: PathBuf,
     /// The main window's scale factor (images decode at display size).
     pub scale: Cell<f32>,
@@ -281,7 +281,6 @@ pub fn keep_edge_spaces(piece: &str) -> String {
 /// Change the UI language: swap the strings and redraw every window.
 pub fn set_language(code: &str, cx: &mut App) {
     *core().i18n.borrow_mut() = Rc::new(I18n::new(code));
-    hydra_analytics::set_locale(i18n().resolved_language());
     // the tray's Open / Quit labels
     crate::services::tray::refresh();
     cx.refresh_windows();
@@ -422,7 +421,6 @@ pub fn reload_user_then(cx: &mut App, done: impl FnOnce(&mut App) + 'static) {
     crate::services::epic::on_auth_maybe_changed();
     let api = api();
     if !api.is_logged_in() {
-        hydra_analytics::set_user(None);
         // a session that ended on its own leaves it: the next user isn't them
         storage_remove("userDetails");
         session(cx).update(cx, |s, cx| {
@@ -494,11 +492,6 @@ fn apply_user(user: &Value, cx: &mut App) {
         .and_then(hydra_core::library::parse_iso_millis);
     let subscription_active = subscription_expires_at.is_some_and(|expires| expires > now_ms());
     let avatar_url = text("profileImageUrl");
-    // a cached user without a session is signed out (reload_user says so next)
-    let id = text("id");
-    if !name.is_empty() && !id.is_empty() && api().is_logged_in() {
-        hydra_analytics::set_user(Some(&id));
-    }
     let entity = session(cx);
     entity.update(cx, |s, cx| {
         s.loaded = true;

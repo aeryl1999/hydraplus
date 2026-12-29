@@ -953,8 +953,6 @@ impl ProfilePage {
             "locked"
         } else if !me {
             "other"
-        } else if !subscribed {
-            "cloud"
         } else if enabled() {
             "none"
         } else {
@@ -1145,23 +1143,6 @@ impl ProfilePage {
                     tr("user_profile.no_user_souvenirs"),
                     Some(tr("user_profile.no_user_souvenirs_description")),
                     None,
-                ))
-            }
-            "cloud" => {
-                column = column.child(Self::empty_copy(
-                    Some("lock-24"),
-                    tr("user_profile.souvenirs_cloud_title"),
-                    Some(tr("user_profile.souvenirs_cloud_description")),
-                    Some(
-                        outline_button(
-                            "souvenirs-cloud",
-                            "hydra-source",
-                            tr("hydra_cloud.learn_more"),
-                        )
-                        .on_click(|_, _, _| {
-                            crate::hydra_cloud::show("achievements");
-                        }),
-                    ),
                 ))
             }
             "none" => {

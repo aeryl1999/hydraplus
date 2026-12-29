@@ -4,7 +4,19 @@
 use gpui::App;
 use serde_json::Value;
 
-pub const PROTOCOL: &str = "hydralauncher";
+/// Hydra+'s own links (its game shortcuts).
+pub const PROTOCOL: &str = "hydraplus";
+/// Hydra's links: the sign-in redirects and the sites' "open in Hydra"
+/// buttons. Handled, but never taken from an official Hydra.
+const HYDRA_PROTOCOL: &str = "hydralauncher";
+
+/// A `hydraplus://` or `hydralauncher://` link.
+pub fn is_link(arg: &str) -> bool {
+    [PROTOCOL, HYDRA_PROTOCOL].iter().any(|scheme| {
+        arg.strip_prefix(scheme)
+            .is_some_and(|rest| rest.starts_with("://"))
+    })
+}
 
 /// Hosts that work without bringing the window up (a running app).
 const RUNNING_BACKGROUND_HOSTS: [&str; 2] = ["run", "screenshot"];
@@ -18,9 +30,7 @@ fn host(uri: &str) -> Option<String> {
 }
 
 pub fn find(args: &[String]) -> Option<String> {
-    args.iter()
-        .find(|a| a.starts_with(&format!("{PROTOCOL}://")))
-        .cloned()
+    args.iter().find(|a| is_link(a)).cloned()
 }
 
 /// The link's host is one of `hosts` (it runs without the window).
@@ -54,8 +64,7 @@ static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// sends it to the running app (starting it first if needed) as an "open
 /// URLs" event. Each link is then handled like a second instance's.
 pub fn on_open_urls(urls: Vec<String>) {
-    let prefix = format!("{PROTOCOL}://");
-    for link in urls.into_iter().filter(|u| u.starts_with(&prefix)) {
+    for link in urls.into_iter().filter(|u| is_link(u)) {
         if crate::ui_thread::ready() {
             crate::ui_thread::invoke(move |cx| on_second_instance(vec![link], cx));
         } else if let Ok(mut pending) = PENDING.lock() {
@@ -230,9 +239,6 @@ fn run_game(shop: &str, object_id: &str, cx: &mut App) {
 
 /// An installed build (not `cargo run` from a checkout).
 pub(crate) fn installed() -> bool {
-    if super::pr_builds::running().is_some() {
-        return false;
-    }
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
@@ -266,7 +272,7 @@ pub(crate) fn registered_to_this_exe() -> bool {
     false
 }
 
-/// Registers the `hydralauncher://` handler. Only installed builds register:
+/// Registers the `hydraplus://` handler. Only installed builds register:
 /// a dev build would take the links away from the installed app.
 pub fn register_protocol() {
     if !installed() {
@@ -292,12 +298,12 @@ pub fn register_protocol() {
             log::error!("Failed to register {PROTOCOL}://: {error}");
         }
     }
-    // Linux: the package installs hydralauncher.desktop with the MimeType;
+    // Linux: the package installs hydraplus.desktop with the MimeType;
     // make it the scheme's default handler with xdg-settings.
     #[cfg(target_os = "linux")]
     std::thread::spawn(|| {
         use std::process::{Command, Stdio};
-        const DESKTOP_FILE: &str = "hydralauncher.desktop";
+        const DESKTOP_FILE: &str = "hydraplus.desktop";
         // XDG_DATA_HOME, then XDG_DATA_DIRS (a package installed it)
         let home = std::env::var_os("XDG_DATA_HOME")
             .map(std::path::PathBuf::from)

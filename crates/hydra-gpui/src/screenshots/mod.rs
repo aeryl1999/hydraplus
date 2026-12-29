@@ -26,7 +26,7 @@ mod capture;
 mod feature;
 pub(crate) mod feedback;
 mod foreground;
-mod input;
+pub(crate) mod input;
 mod notifier;
 mod removal;
 mod souvenir;
@@ -43,7 +43,6 @@ use std::time::Duration;
 use hydra_core::api::HydraApi;
 use hydra_core::screenshots::{
     self as logic, Draft, LocalScreenshot, LocalScreenshotStore, ScreenshotPreferences,
-    telemetry::Counters,
 };
 use hydra_db::{Db, keys};
 use serde_json::{Map, Value};
@@ -63,7 +62,6 @@ pub(crate) struct Service {
     pub db: Arc<Db>,
     pub api: Arc<HydraApi>,
     pub store: LocalScreenshotStore,
-    pub telemetry: Counters,
     /// the running games' keys (from the process watcher)
     running: Mutex<HashSet<String>>,
 }
@@ -149,13 +147,6 @@ impl Service {
 
     pub fn game(&self, game_key: &str) -> Option<Value> {
         self.db.get_in::<Value>(keys::GAMES, game_key)
-    }
-
-    /// Count a telemetry event (flushed in batches).
-    pub fn record(&self, kind: &'static str, outcome: &str, reason: Option<&str>) {
-        if self.telemetry.record(kind, outcome, reason) {
-            schedule_telemetry_flush();
-        }
     }
 }
 
@@ -298,63 +289,6 @@ fn broadcast_local_screenshots() {
     });
 }
 
-// ---- telemetry ---------------------------------------------------------------
-
-static TELEMETRY_TIMER: Mutex<bool> = Mutex::new(false);
-
-fn schedule_telemetry_flush() {
-    let mut scheduled = TELEMETRY_TIMER.lock().unwrap_or_else(|e| e.into_inner());
-    if *scheduled {
-        return;
-    }
-    *scheduled = true;
-    let _ = std::thread::Builder::new()
-        .name("screenshot-telemetry".into())
-        .spawn(|| {
-            std::thread::sleep(Duration::from_millis(logic::telemetry::FLUSH_INTERVAL_MS));
-            *TELEMETRY_TIMER.lock().unwrap_or_else(|e| e.into_inner()) = false;
-            flush_telemetry();
-        });
-}
-
-static FLUSHING: Mutex<()> = Mutex::new(());
-
-/// POST /screenshots/telemetry in batches of 50;
-/// a retryable failure puts the rest back for the next flush.
-fn flush_telemetry() {
-    if hydra_core::test_mode::skip("screenshot telemetry (POST /screenshots/telemetry)") {
-        return;
-    }
-    let Some(service) = service() else { return };
-    let _flushing = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
-    if service.telemetry.is_empty() {
-        return;
-    }
-    if !service.api.is_logged_in() {
-        schedule_telemetry_flush();
-        return;
-    }
-    let mut batches = service.telemetry.take_batches().into_iter();
-    while let Some(batch) = batches.next() {
-        let events: Vec<Value> = batch.iter().map(|e| e.to_json()).collect();
-        let result = service.api.post(
-            "/screenshots/telemetry",
-            &serde_json::json!({ "events": events }),
-            hydra_core::api::Options::default(),
-        );
-        if let Err(error) = result {
-            log::error!("Failed to send screenshot telemetry: {error}");
-            if !logic::retry::is_rejected_request(&error) {
-                service
-                    .telemetry
-                    .requeue(batch.into_iter().chain(batches.flatten()));
-                schedule_telemetry_flush();
-                return;
-            }
-        }
-    }
-}
-
 // ---- app wiring ----------------------------------------------------------------
 
 /// Start the service and sync the input preferences, at startup. UI thread,
@@ -366,7 +300,6 @@ pub fn init() {
         store: LocalScreenshotStore::new(db.clone()),
         db,
         api,
-        telemetry: Counters::default(),
         running: Mutex::new(HashSet::new()),
     });
     service.store.set_on_change(schedule_change_broadcast);
@@ -674,15 +607,9 @@ pub fn on_auth_changed() {
     upload::on_auth_changed();
 }
 
-/// will-quit: stop the hotkey, then give telemetry 2s to flush.
+/// will-quit: stop the hotkey.
 pub fn shutdown() {
     input::shutdown();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        flush_telemetry();
-        let _ = sender.send(());
-    });
-    let _ = receiver.recv_timeout(Duration::from_millis(2_000));
 }
 
 // ---- the API other screens use ---------------------------------------------

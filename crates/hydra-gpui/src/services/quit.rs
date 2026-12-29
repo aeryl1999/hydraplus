@@ -286,6 +286,6 @@ pub fn before_quit() {
 /// Right before the process exits.
 pub fn will_quit() {
     log::info!("Application will quit");
-    // stop the screenshot hotkey, give its telemetry 2s to flush
+    // stop the screenshot hotkey
     crate::screenshots::shutdown();
 }

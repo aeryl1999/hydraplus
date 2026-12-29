@@ -277,12 +277,9 @@ fn store_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-pub fn storage_key_for(ctx: &Ctx, game: &GameId) -> Result<String> {
-    Ok(custom_path::storage_key(
-        &ctx.user_id()?,
-        &game.shop,
-        &game.object_id,
-    ))
+fn storage_key_for(game: &GameId) -> String {
+    // Hydra+: they are this PC's, not an account's (no cloud to sync with)
+    custom_path::storage_key("local", &game.shop, &game.object_id)
 }
 
 fn read_entries(ctx: &Ctx, key: &str) -> Vec<StoredCustomPath> {
@@ -305,7 +302,7 @@ fn mutate(
     game: &GameId,
     f: impl FnOnce(Vec<StoredCustomPath>) -> Result<Vec<StoredCustomPath>>,
 ) -> Result<()> {
-    let key = storage_key_for(ctx, game)?;
+    let key = storage_key_for(game);
     let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
     let entries = read_entries(ctx, &key);
     write_entries(ctx, &key, &f(entries)?)
@@ -319,7 +316,7 @@ pub fn with_store_mutation<T>(
     context: &CustomPathContext,
     operation: impl FnOnce(&str, &CustomPathBindings, &mut dyn FnMut(&str) -> Result<()>) -> Result<T>,
 ) -> Result<T> {
-    let key = storage_key_for(ctx, game)?;
+    let key = storage_key_for(game);
     let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = read_entries(ctx, &key);
     let (bindings, migrations) = resolve_bindings(&entries, context);
@@ -340,7 +337,7 @@ pub fn bindings(
     game: &GameId,
     context: &CustomPathContext,
 ) -> Result<CustomPathBindings> {
-    let key = storage_key_for(ctx, game)?;
+    let key = storage_key_for(game);
     let entries = read_entries(ctx, &key);
     let (bindings, migrations) = resolve_bindings(&entries, context);
     if !migrations.is_empty() {
@@ -357,7 +354,7 @@ pub fn tracking_state(
     game: &GameId,
     context: &CustomPathContext,
 ) -> Result<(CustomPathBindings, Vec<String>)> {
-    let key = storage_key_for(ctx, game)?;
+    let key = storage_key_for(game);
     let entries = read_entries(ctx, &key);
     let (bindings, migrations) = resolve_bindings(&entries, context);
     if !migrations.is_empty() {
@@ -380,7 +377,7 @@ pub fn reconcile_with_remote(
     remote_raw_paths: &[String],
     context: &CustomPathContext,
 ) -> Result<(CustomPathBindings, Vec<String>)> {
-    let key = storage_key_for(ctx, game)?;
+    let key = storage_key_for(game);
     let remote: HashSet<String> = remote_raw_paths.iter().cloned().collect();
     let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
     let entries = read_entries(ctx, &key);
@@ -423,7 +420,7 @@ pub fn remove(ctx: &Ctx, game: &GameId, raw_path: &str) -> Result<()> {
 }
 
 pub fn is_registered(ctx: &Ctx, game: &GameId, raw_path: &str) -> Result<bool> {
-    let key = storage_key_for(ctx, game)?;
+    let key = storage_key_for(game);
     Ok(read_entries(ctx, &key)
         .iter()
         .any(|e| e.raw_path == raw_path))

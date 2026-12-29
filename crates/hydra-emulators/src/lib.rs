@@ -1,25 +1,6 @@
 //! Classics: the emulators and RetroArch, launching classics games and the
 //! ROM import.
 
-// The `cloud_save_*` error codes written in this crate (build.rs), for the
-// analytics (`hydra_analytics::set_known_codes`).
-include!(concat!(env!("OUT_DIR"), "/error_codes.rs"));
-
-/// The codes this crate builds at run time (`format!`), spelled out so that
-/// build.rs collects them into [`ERROR_CODES`]. Add one here with its
-/// `format!`.
-#[allow(dead_code)]
-const BUILT_ERROR_CODES: &[&str] = &[
-    // cloud_save_rpcs3.rs `assert_disc_identity`
-    "cloud_save_rpcs3_disc_unverified",
-    "cloud_save_rpcs3_disc_mismatch",
-    "cloud_save_rpcs3_disc_stale_sku",
-    "cloud_save_rpcs3_disc_catalogue_unavailable",
-    // discs.rs (a disc provider)
-    "cloud_save_rpcs3_disc_change_during_sync",
-    "cloud_save_shadps4_disc_change_during_sync",
-];
-
 pub mod achievement_log;
 pub mod bios;
 pub mod chd;

@@ -1457,36 +1457,29 @@ fn toolbar(
             .child(div().w(px(480.)).max_w_full().child(field))
             .child(status_select)
             .child(sort_select)
-            .child(
-                // pushed right; 16px / 600, the label 400 secondary
-                div()
-                    .ml_auto()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(16.))
-                    .line_height(theme::normal_line_height(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .whitespace_nowrap()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(theme::text_secondary())
-                            .child(exact(&crate::app::tr("achievement.earned_points"))),
-                    )
-                    .child(icon("medal-fill", 18., theme::text()))
-                    .child(if subscribed {
-                        div()
-                            .child(format!("{} / {}", number(earned), number(total)))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .text_color(theme::alert())
-                            .child("??? / ???")
-                            .into_any_element()
-                    }),
-            )
+            .when(subscribed, |d| {
+                d.child(
+                    // pushed right; 16px / 600, the label 400 secondary
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(16.))
+                        .line_height(theme::normal_line_height(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .whitespace_nowrap()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(theme::text_secondary())
+                                .child(exact(&crate::app::tr("achievement.earned_points"))),
+                        )
+                        .child(icon("medal-fill", 18., theme::text()))
+                        .child(div().child(format!("{} / {}", number(earned), number(total)))),
+                )
+            })
             .into_any_element()
     })
 }

@@ -298,6 +298,7 @@ impl HotkeyBinding {
 pub struct InputBinding {
     pub hotkey: Option<HotkeyBinding>,
     pub overlay_hotkey: Option<HotkeyBinding>,
+    pub snapshot_hotkey: Option<HotkeyBinding>,
     pub gamepad_mask: u32,
 }
 
@@ -749,6 +750,16 @@ fn normalize_windows_scan_code(scan_code: u16) -> u16 {
         CTRL_PAUSE => 0xE11D,
         other => other,
     }
+}
+
+// Fixed, like the overlay's; a setting when someone's game uses it
+pub fn snapshot_binding() -> Option<HotkeyBinding> {
+    find_key("F9").map(|key| HotkeyBinding {
+        key,
+        ctrl: true,
+        alt: false,
+        shift: false,
+    })
 }
 
 pub fn overlay_toggle_binding() -> Option<HotkeyBinding> {

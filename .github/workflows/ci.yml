@@ -1,0 +1,55 @@
+name: CI
+
+# The checks of docs/development.md. One job: a private repository pays by the
+# minute, and the image and the dependencies are fetched once.
+on:
+  push:
+    branches: [hydraplus]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  check:
+    name: Format, lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/container
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Format
+        run: in-container cargo fmt --all --check
+      - name: Cache dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/cargo
+            target
+          key: check-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', 'packaging/container/Containerfile') }}
+      - run: cp .env.example .env
+      - name: Lint
+        run: in-container cargo clippy --locked --workspace --all-targets
+      - name: Test
+        run: in-container cargo test --locked --workspace --no-fail-fast
+      - name: Test the Epic prerequisite runner
+        run: in-container cargo test --locked --manifest-path epic-prerequisite-runner/Cargo.toml
+      # the cache holds the dependencies; these rebuild every time
+      - name: Drop the workspace's own files
+        run: |
+          rm -rf target/debug/{build,.fingerprint}/hydra* target/debug/{deps,examples}/{lib,}hydra*
+          du -sh target

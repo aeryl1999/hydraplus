@@ -28,10 +28,7 @@ pub struct Spec {
     pub overlay: bool,
     /// The profile folder (cookies and storage survive restarts).
     pub profile: Option<PathBuf>,
-    /// Its screen's name in analytics (a window the user sees).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    pub screen: Option<&'static str>,
-    /// Which page it is, in analytics when the webview can't be built.
+    /// Which page it is: one window per page waits for the runtime.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub surface: &'static str,
     /// The user closed a shown window (the host is gone with it).
@@ -153,10 +150,6 @@ pub fn create(
             if ready {
                 windows::create(spec, configure, cx, done);
             } else {
-                let _ = super::webview_runtime::report_failure(
-                    spec.surface,
-                    super::webview_runtime::MISSING,
-                );
                 done(Err(super::webview_runtime::MISSING.into()), cx);
             }
         });
@@ -263,9 +256,6 @@ mod windows {
                     }
                     true
                 });
-                if let Some(screen) = spec.screen {
-                    crate::services::analytics::watch(window, screen, cx);
-                }
                 cx.new(|_| Blank {
                     webview: blank_slot,
                     size: Cell::new((spec.size.0 as f32, spec.size.1 as f32)),
@@ -289,8 +279,6 @@ mod windows {
         // A task builds it with nothing borrowed.
         let (w, h) = spec.size;
         let profile = spec.profile.clone();
-        #[cfg(windows)]
-        let surface = spec.surface;
         cx.spawn(async move |cx| {
             let parent = Parent(raw);
             let mut context = wry::WebContext::new(profile);
@@ -316,8 +304,6 @@ mod windows {
                 Err(error) => {
                     let _ = window.update(cx, |_, window, _| window.remove_window());
                     let error = error.to_string();
-                    #[cfg(windows)]
-                    let _ = crate::services::webview_runtime::report_failure(surface, &error);
                     done(Err(error), cx);
                 }
             });

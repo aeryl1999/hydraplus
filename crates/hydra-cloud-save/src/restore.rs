@@ -276,7 +276,7 @@ fn infer_kind(stored: Option<&str>) -> String {
 
 /// Custom locations restored to this machine for the first time get
 /// registered with the folder they landed in.
-fn register_restored_custom_paths(
+pub(crate) fn register_restored_custom_paths(
     ctx: &Ctx,
     game: &GameId,
     actions: &[PlanAction],

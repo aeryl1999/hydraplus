@@ -362,6 +362,9 @@ pub fn game_platform(shop: &str, object_id: &str) -> Option<&'static str> {
     }
     let shop = game.get("shop").and_then(Value::as_str).unwrap_or(shop);
     let platform = game.get("platform").and_then(Value::as_str);
+    if !crate::services::library_sync::has_active_subscription() {
+        return None;
+    }
     hydra_core::cloud_save_visibility::get_cloud_save_visibility(shop, platform).emulation_saves
 }
 

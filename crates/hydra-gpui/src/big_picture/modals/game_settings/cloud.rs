@@ -125,8 +125,8 @@ impl HeroModal {
         }
     }
 
-    /// Opens the modal; without Hydra Cloud (signed out, or no
-    /// subscription) the error toast instead.
+    /// Opens the modal; signed out or without Hydra Cloud, the error toast
+    /// instead (always, in Hydra+: nothing opens it).
     pub(in crate::big_picture) fn open(&mut self, cx: &mut Context<BigPicture>) {
         let signed_in = crate::app::user_details().is_some_and(|u| u.is_object());
         let subscribed = crate::services::library_sync::has_active_subscription();

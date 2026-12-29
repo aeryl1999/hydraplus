@@ -242,7 +242,8 @@ impl LibraryPage {
     /// a drag.
     pub(super) fn press_card(&mut self, ev: &MouseDownEvent, window: &mut Window) {
         self.press = None;
-        if !self.custom_sort() || self.drag.is_some() || self.menu.is_some() {
+        if self.saves.is_some() || !self.custom_sort() || self.drag.is_some() || self.menu.is_some()
+        {
             return;
         }
         let now = Instant::now();

@@ -120,13 +120,6 @@ fn apply(patch: Map<String, Value>, removed: &[&str], cx: &mut App) -> Map<Strin
     {
         pin_wine_prefixes(&db, &current);
     }
-    let usage_data = patch
-        .get(super::analytics::PREF)
-        .and_then(Value::as_bool)
-        .filter(|on| *on != super::analytics::enabled(&current));
-    if let Some(enabled) = usage_data {
-        super::analytics::set_enabled(enabled);
-    }
     let mut merged = current;
     for (key, value) in patch.clone() {
         merged.insert(key, value);
@@ -138,9 +131,6 @@ fn apply(patch: Map<String, Value>, removed: &[&str], cx: &mut App) -> Map<Strin
         merged.insert(key, value);
     }
     let _ = db.put(keys::USER_PREFERENCES, &merged);
-    if usage_data.is_some() {
-        crate::hydra_cloud::usage_data_changed(cx);
-    }
     let mut changed = patch;
     for key in removed {
         changed.insert(key.to_string(), Value::Null);

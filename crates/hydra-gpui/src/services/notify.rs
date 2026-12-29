@@ -167,7 +167,7 @@ fn show_toast(
         // libnotify has no progress bar
         let _ = progress;
         let mut notification = notify_rust::Notification::new();
-        notification.appname("Hydra").summary(title).body(body);
+        notification.appname("Hydra+").summary(title).body(body);
         // the notifications name the desktop entry, so the desktop groups
         // them under the app
         #[cfg(target_os = "linux")]
@@ -229,7 +229,7 @@ pub fn show_silent(title: String, body: String) {
         #[cfg(not(windows))]
         {
             let mut notification = notify_rust::Notification::new();
-            notification.appname("Hydra").summary(&title).body(&body);
+            notification.appname("Hydra+").summary(&title).body(&body);
             // hints are libnotify's (macOS has none)
             #[cfg(target_os = "linux")]
             notification.hint(notify_rust::Hint::SuppressSound(true));
@@ -278,7 +278,7 @@ pub fn show_clickable(
     {
         let mut notification = notify_rust::Notification::new();
         notification
-            .appname("Hydra")
+            .appname("Hydra+")
             .summary(title)
             .body(body)
             .action("default", "default");

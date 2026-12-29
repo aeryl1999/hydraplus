@@ -393,6 +393,7 @@ pub fn refresh_game() {
         .filter(|p| !p.is_empty());
     let access = access_action();
     let eligible = record.is_some()
+        && access == "open"
         && eligibility::is_v2_supported(&game.shop, platform.as_deref(), &game.object_id);
     // emulator games need their ROM or disc
     let has_exe = match &record {
@@ -728,17 +729,9 @@ fn paywall_or_sign_in(access: &str) -> bool {
             crate::ui_thread::invoke(crate::services::auth::sign_in);
             true
         }
-        "paywall" => {
-            show_hydra_cloud();
-            true
-        }
+        "paywall" => true,
         _ => false,
     }
-}
-
-/// The Hydra Cloud paywall.
-fn show_hydra_cloud() {
-    crate::hydra_cloud::show("backup");
 }
 
 /// The hero widget: sign-in or the paywall when needed, then the modal.
