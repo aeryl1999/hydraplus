@@ -13,6 +13,8 @@ Linux, keeps your saves local and sends no usage analytics.
 
 Based on Hydra 5.0.4. Unofficial, and not affiliated with the Hydra team.
 
+![The Saves page: every game with snapshots, and the space they use](docs/saves.png)
+
 ## Changes from Hydra
 
 **Removed**
