@@ -41,6 +41,25 @@ pub(super) struct HeaderExtras {
     pub chip: Option<AnyElement>,
 }
 
+type SectionState = (&'static str, bool, Tween);
+
+fn section_state<'a>(
+    sections: &'a mut Vec<SectionState>,
+    key: &'static str,
+) -> &'a mut SectionState {
+    let index = sections.iter().position(|s| s.0 == key).unwrap_or_else(|| {
+        sections.push((key, true, Tween::new(1.0, 300.0, ease)));
+        sections.len() - 1
+    });
+    &mut sections[index]
+}
+
+fn toggle_section(sections: &mut Vec<SectionState>, key: &'static str, now: Instant) {
+    let s = section_state(sections, key);
+    s.1 = !s.1;
+    s.2.set(if s.1 { 1.0 } else { 0.0 }, now);
+}
+
 impl GamePage {
     pub(super) fn section(
         &mut self,
@@ -63,13 +82,8 @@ impl GamePage {
         content: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (open, t) = self
-            .sections
-            .iter()
-            .find(|s| s.0 == key)
-            .map(|s| (s.1, s.2.value(now)))
-            .unwrap_or((true, 1.0));
-        let running = self.sections.iter().any(|s| s.0 == key && s.2.running(now));
+        let state = section_state(&mut self.sections, key);
+        let (open, t, running) = (state.1, state.2.value(now), state.2.running(now));
         // the chevron turns 0.2s ease with the open state
         let chevron = self
             .section_chevrons
@@ -147,10 +161,7 @@ impl GamePage {
                     // the section's toggle, a button over the header
                     .map(crate::components::focus::keyboard_button)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.sections.iter_mut().find(|s| s.0 == key) {
-                            s.1 = !s.1;
-                            s.2.set(if s.1 { 1.0 } else { 0.0 }, Instant::now());
-                        }
+                        toggle_section(&mut this.sections, key, Instant::now());
                         cx.notify();
                     }))
                     // the press dims the chevron and the title only, not
@@ -1302,5 +1313,26 @@ impl GamePage {
                 .into_any_element(),
             None => section,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn every_section_toggles_on_each_click(
+            key in prop::sample::select(vec!["protondb", "launchbox", "achievements", "stats"]),
+            clicks in 1usize..8,
+        ) {
+            let mut sections = Vec::new();
+            for click in 1..=clicks {
+                toggle_section(&mut sections, key, Instant::now());
+                let open = sections.iter().find(|s| s.0 == key).map(|s| s.1);
+                prop_assert_eq!(open, Some(click % 2 == 0));
+            }
+        }
     }
 }

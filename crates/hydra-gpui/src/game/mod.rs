@@ -858,28 +858,7 @@ impl GamePage {
             slide_in: Tween::new(0.0, 300.0, |t| theme::cubic_bezier(0.33, 1.0, 0.68, 1.0, t)),
             desc_expanded: false,
             section_chevrons: Default::default(),
-            sections: [
-                "pcversions",
-                "achievements",
-                "leaderboard",
-                "stats",
-                "prices",
-                "screenshots",
-                "hltb",
-                "controller",
-                "requirements",
-                "language",
-            ]
-            .into_iter()
-            .map(|k| {
-                (
-                    k,
-                    true,
-                    // a section's content opens and closes over 0.3s, ease
-                    Tween::new(1.0, 300.0, theme::ease),
-                )
-            })
-            .collect(),
+            sections: Vec::new(),
             requirements_recommended: false,
             gallery: Gallery {
                 index: 0,

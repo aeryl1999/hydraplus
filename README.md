@@ -65,6 +65,7 @@ an older version, install the new file over it.
 Work in progress.
 
 - `Performance toggles` One click for Mako, OptiScaler and vkBasalt, with frame generation and an FPS cap
+- `Profile widgets` Support for Hydra profile widgets
 
 Feature requests are welcome.
 [Open a request](https://github.com/aeryl1999/hydraplus/issues/new?template=feature_request.md)
