@@ -53,6 +53,7 @@ pub mod rpcs3;
 pub mod save_files;
 pub mod save_folder;
 pub mod shadps4;
+pub mod shared_targets;
 pub mod snapshot;
 pub mod steam;
 pub mod sync;
