@@ -890,7 +890,7 @@ impl Render for Sidebar {
 
 impl Sidebar {
     fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         self.icons.drop_evicted(window);
         // the edge's drag ended: the width is stored (width-committed)
         if self.resizing && !cx.has_active_drag() {

@@ -2839,7 +2839,7 @@ impl RecompilationPage {
 
 impl Render for RecompilationPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         self.refresh_rom_sources(cx);
         // the launcher's language changed: the README in the new one
         let language = app::i18n().language().to_string();

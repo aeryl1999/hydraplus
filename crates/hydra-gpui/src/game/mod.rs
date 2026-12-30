@@ -2019,7 +2019,7 @@ impl Render for GamePage {
             return self.render_context_options(window, cx);
         }
         crate::shell::set_window_title(Some(&self.title), window);
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         if std::mem::take(&mut self.want_focus) {
             self.focus.focus(window, cx);
         }

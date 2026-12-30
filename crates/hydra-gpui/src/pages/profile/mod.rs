@@ -1287,7 +1287,7 @@ impl Render for ProfilePage {
         if let Some(id) = self.souvenirs.pending_open.take() {
             self.open_souvenir(id, window, cx);
         }
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         let loaded = self.profile.is_some();
         let me = self.is_me();
         let locked = self

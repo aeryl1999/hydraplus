@@ -944,7 +944,7 @@ impl NotificationsPage {
 
 impl Render for NotificationsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         let list = self.merged();
         let unread = self
             .api

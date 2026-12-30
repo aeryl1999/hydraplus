@@ -1698,7 +1698,7 @@ impl LeaderboardsPage {
 
 impl Render for LeaderboardsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         let page = div()
             .id("leaderboards-page")
             .size_full()

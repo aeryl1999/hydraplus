@@ -1417,7 +1417,7 @@ impl ShopPage {
 impl Render for ShopPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames.begin();
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         // off: home once the flags are known, nothing before
         if !gamification::shop_enabled() {
             if crate::services::features::loaded() && !self.redirected {

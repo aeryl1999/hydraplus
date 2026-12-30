@@ -793,7 +793,7 @@ impl HomePage {
 
 impl Render for HomePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }

@@ -966,7 +966,7 @@ fn trigger(
 
 impl Render for AchievementsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         let session = app::session(cx).read(cx);
         let (own_avatar, own_name, subscriber) = (
             session.avatar.clone(),

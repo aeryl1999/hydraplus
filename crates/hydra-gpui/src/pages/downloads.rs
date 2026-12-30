@@ -2297,7 +2297,7 @@ fn completed_action(id: &str, step: &str, cx: &mut gpui::App) {
 
 impl Render for DownloadsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         let Some(state_entity) = downloads::state(cx) else {
             return div().into_any_element();
         };

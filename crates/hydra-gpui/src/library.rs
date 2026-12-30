@@ -1716,7 +1716,7 @@ impl gpui::EventEmitter<crate::nav::NavEvent> for LibraryPage {}
 
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = crate::frame_clock::frame();
+        let now = crate::frame_clock::frame(cx);
         // the local custom order is the signed-in account's
         self.sync_order_account(cx);
         // a toolbar change reaches the cards once its feedback has played

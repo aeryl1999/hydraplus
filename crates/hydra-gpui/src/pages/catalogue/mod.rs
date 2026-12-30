@@ -1048,7 +1048,7 @@ impl CataloguePage {
 
 impl Render for CataloguePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = crate::frame_clock::frame();
+        let now = crate::frame_clock::frame(cx);
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }

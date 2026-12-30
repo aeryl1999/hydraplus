@@ -1,6 +1,8 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
+
+use gpui::App;
 
 const HISTORY: usize = 15;
 const PAUSE_MS: f64 = 50.0;
@@ -72,10 +74,17 @@ impl Clock {
 
 thread_local! {
     static CLOCK: RefCell<Clock> = RefCell::new(Clock::default());
+    static DRAWING: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-pub fn frame() -> Instant {
-    CLOCK.with(|clock| clock.borrow_mut().frame(Instant::now()))
+pub fn frame(cx: &mut App) -> Instant {
+    if let Some(now) = DRAWING.get() {
+        return now;
+    }
+    let now = CLOCK.with(|clock| clock.borrow_mut().frame(Instant::now()));
+    DRAWING.set(Some(now));
+    cx.defer(|_| DRAWING.set(None));
+    now
 }
 
 #[cfg(test)]

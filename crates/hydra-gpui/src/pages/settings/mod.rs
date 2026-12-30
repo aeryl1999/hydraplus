@@ -2041,7 +2041,7 @@ impl Render for SettingsPage {
             (self.category == "emulation" && self.emulation.detail.is_some())
                 .then(|| self.detail_target()),
         );
-        let now = Instant::now();
+        let now = crate::frame_clock::frame(cx);
         let list = categories(cx);
         let label = list
             .iter()
