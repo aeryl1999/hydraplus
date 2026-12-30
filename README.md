@@ -31,6 +31,7 @@ Hydra.
 - `Custom Theme` Set your own background and achievement sound, with no CSS
 - `Local profile` Keep a banner, an animated picture and souvenirs on this PC, with no subscription
 - `Self-update` Downloads only what changed, checks it, then updates from Settings > About
+- `Vastly improved scrolling` Faster and much smoother than Hydra on every main page
 - `No analytics` Sends no usage analytics
 - `No Hydra Cloud ads` No checkout, gifts or upgrade prompts
 - `Side by side` Installs beside the official Hydra
