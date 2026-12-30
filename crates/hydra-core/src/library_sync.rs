@@ -1001,6 +1001,25 @@ fn put_changed(
     Ok(())
 }
 
+/// The local change revisions from before a merge read the account: a value
+/// changed after that wins over the one the merge brought.
+#[derive(Clone, Copy)]
+pub struct LocalRevisions {
+    pub hydra_playtime: u64,
+    pub collection_order: u64,
+    pub visibility: u64,
+}
+
+impl LocalRevisions {
+    pub fn current() -> Self {
+        Self {
+            hydra_playtime: library_actions::hydra_playtime_revision(None),
+            collection_order: library_actions::collection_order_revision(None),
+            visibility: library_actions::visibility_revision(None),
+        }
+    }
+}
+
 /// Read the local rows, write the merged rows and their shop assets in one
 /// batch, under the library write lock.
 fn merge_chunk(
@@ -1008,8 +1027,7 @@ fn merge_chunk(
     remote_games: &[&Obj],
     ctx: &MergeContext<'_>,
     epic_connection_id: Option<&str>,
-    hydra_revision: u64,
-    collection_order_revision: u64,
+    revisions: LocalRevisions,
     report: &mut MergeReport,
 ) -> Result<(), MergeStop> {
     let artwork: Vec<(String, Obj, Option<Obj>, Obj)> = library_actions::with_write_lock(|| {
@@ -1025,7 +1043,7 @@ fn merge_chunk(
             let mut merged =
                 build_merged_game(remote, local.as_ref(), ctx.can_reconcile_custom_artwork);
             if let Some(local) = &local
-                && library_actions::hydra_playtime_revision(Some(&key)) > hydra_revision
+                && library_actions::hydra_playtime_revision(Some(&key)) > revisions.hydra_playtime
             {
                 for field in [
                     "playTimeInMilliseconds",
@@ -1035,9 +1053,16 @@ fn merge_chunk(
                     assign(&mut merged, field, local.get(field).cloned());
                 }
             }
+            if let Some(local) = &local
+                && library_actions::visibility_revision(Some(&key)) > revisions.visibility
+            {
+                for field in ["isHiddenFromOthers", "isConcealed"] {
+                    assign(&mut merged, field, local.get(field).cloned());
+                }
+            }
             if let Some(local) = &local {
                 let positions =
-                    keep_newer_local_collection_orders(&merged, local, collection_order_revision);
+                    keep_newer_local_collection_orders(&merged, local, revisions.collection_order);
                 merged.insert("collectionPositions".into(), positions);
             }
             if truthy(remote.get("hasActiveEpicImport"))
@@ -1234,20 +1259,12 @@ pub fn merge_with_remote_games(
     if !(ctx.current)() {
         return Err(MergeStop::Stale);
     }
-    let hydra_revision = library_actions::hydra_playtime_revision(None);
-    let collection_order_revision = library_actions::collection_order_revision(None);
+    let revisions = LocalRevisions::current();
     let remote_games = fetch_remote_rows(api).map_err(MergeStop::Api)?;
     if !(ctx.current)() {
         return Err(MergeStop::Stale);
     }
-    merge_fetched_games(
-        db,
-        api,
-        &remote_games,
-        ctx,
-        hydra_revision,
-        collection_order_revision,
-    )
+    merge_fetched_games(db, api, &remote_games, ctx, revisions)
 }
 
 fn remote_value(row: &Row) -> Result<Value, ApiError> {
@@ -1290,8 +1307,7 @@ pub fn merge_fetched_games(
     api: &HydraApi,
     remote_games: &[Row],
     ctx: &MergeContext<'_>,
-    hydra_revision: u64,
-    collection_order_revision: u64,
+    revisions: LocalRevisions,
 ) -> Result<MergeReport, MergeStop> {
     let RemoteGames {
         rows: remote,
@@ -1342,8 +1358,7 @@ pub fn merge_fetched_games(
             &games.iter().collect::<Vec<_>>(),
             ctx,
             epic_connection_id.as_deref(),
-            hydra_revision,
-            collection_order_revision,
+            revisions,
             &mut report,
         )?;
         if !(ctx.current)() {
@@ -1716,4 +1731,61 @@ pub fn summarize(db: &Db) -> HashMap<&'static str, usize> {
             .count(),
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn a_sync_keeps_only_the_visibility_changed_after_it_started(
+            local in any::<(bool, bool)>(),
+            remote in any::<(bool, bool)>(),
+            changed_during_sync in any::<bool>(),
+        ) {
+            let db = crate::steam_import::temp_db("visibility");
+            let object_id = uuid::Uuid::new_v4().to_string();
+            let key = format!("steam:{object_id}");
+            db.put_in(keys::GAMES, &key, &json!({
+                "shop": "steam", "objectId": object_id, "title": "Game", "isDeleted": false,
+                "isHiddenFromOthers": local.0, "isConcealed": local.1,
+            })).unwrap();
+            if !changed_during_sync {
+                library_actions::mark_visibility_changed(&key);
+            }
+            let revisions = LocalRevisions::current();
+            if changed_during_sync {
+                library_actions::mark_visibility_changed(&key);
+            }
+            let row = json!({
+                "id": "remote", "shop": "steam", "objectId": object_id, "title": "Game",
+                "isHiddenFromOthers": remote.0, "isConcealed": remote.1,
+            });
+            let context = MergeContext {
+                can_reconcile_custom_artwork: false,
+                auth: None,
+                current: &|| true,
+                progress: None,
+                epic_connection_id: None,
+            };
+            let merged = merge_chunk(
+                &db,
+                &[row.as_object().unwrap()],
+                &context,
+                None,
+                revisions,
+                &mut MergeReport::default(),
+            );
+            prop_assert!(merged.is_ok());
+            let game: Value = db.get_in(keys::GAMES, &key).unwrap();
+            let expected = if changed_during_sync { local } else { remote };
+            prop_assert_eq!(&game["isHiddenFromOthers"], &json!(expected.0));
+            prop_assert_eq!(&game["isConcealed"], &json!(expected.1));
+        }
+    }
 }
