@@ -394,7 +394,7 @@ impl GamePage {
                 .on_click(move |_, _, cx| crate::shell::navigate(path.clone(), cx))
                 .child(
                     svg()
-                        .path(icon("history"))
+                        .path(icon("bp-floppy-disk"))
                         .size(px(16.))
                         .text_color(hex(theme::MUTED))
                         .transitions(|t| t.text_color(millis(200).with_easing(ease)))

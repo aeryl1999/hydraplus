@@ -49,6 +49,9 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 # turn the feature off to build without it)
 pipewire = { version = "0.10", optional = true }
 
+[dev-dependencies]
+proptest = "1"
+
 [features]
 default = ["pipewire"]
 pipewire = ["dep:pipewire"]

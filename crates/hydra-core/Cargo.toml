@@ -30,6 +30,7 @@ rustls-platform-verifier = "0.7"
 # screenshots: upload compression, souvenir path hashes, client ids
 image.workspace = true
 sha2 = "0.10"
+md4 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 # Extended_Pictographic for emoji-only chat messages; already in the tree through
 # icu_collator.

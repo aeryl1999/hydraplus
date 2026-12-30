@@ -912,11 +912,10 @@ impl ProfilePage {
         );
         self.load_screenshots(true);
         self.load_friends(target.clone(), generation);
-        // the recent achievements (the target's subscription; the own profile
-        // reads its own unlocks; another user's waits for their profile's
-        // `hasActiveSubscription`, see `bp-profile-user` above)
-        let subscribed = crate::services::library_sync::has_active_subscription();
-        if own && subscribed {
+        // the recent achievements: the own profile reads its own unlocks;
+        // another user's waits for their profile's `hasActiveSubscription`,
+        // see `bp-profile-user` above
+        if own {
             load_recent_achievements(target.clone(), true, generation);
         }
         // another user's most played game (the first of `sortBy=playtime`; a
@@ -1206,7 +1205,7 @@ impl ProfilePage {
         let total_friends = data.friends.as_ref().map_or(0, |f| f.1);
         let groups: Vec<sections::AchievementGroup> =
             data.achievement_groups.clone().unwrap_or_default();
-        let can_view_achievements = subscribed;
+        let can_view_achievements = own || subscribed;
         // owned copies: the page renders through `&mut self` below
         let shot_items: Vec<Screenshot> = shot_page.items.clone();
         let shot_hidden: Option<String> = shot_page.hidden_reason.clone();
@@ -1981,14 +1980,25 @@ fn recent_achievement_groups(
     own: bool,
     show_hidden: bool,
 ) -> Vec<sections::AchievementGroup> {
-    let Ok(response) = LibraryQuery::MostAchievements.fetch(api, user) else {
+    let local = own && !crate::services::library_sync::has_active_subscription();
+    let query = if local {
+        LibraryQuery::Playtime
+    } else {
+        LibraryQuery::MostAchievements
+    };
+    let Ok(response) = query.fetch(api, user) else {
         return Vec::new();
     };
-    let games: Vec<Value> = response
+    let mut games: Vec<Value> = response
         .get("library")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if local {
+        hydra_core::local_profile::apply_counts(db, &mut games);
+        hydra_core::local_profile::sort_by_achievements(&mut games);
+    }
+    let games: Vec<Value> = games
         .into_iter()
         .filter(|g| {
             g.get("unlockedAchievementCount")

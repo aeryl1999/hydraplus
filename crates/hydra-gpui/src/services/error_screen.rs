@@ -297,7 +297,7 @@ fn relaunch(report: &Path) -> std::io::Result<()> {
 }
 
 /// Starts `command` in its own session, outliving this process.
-fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<u32> {
+pub(crate) fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<u32> {
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

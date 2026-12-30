@@ -125,6 +125,7 @@ if want appimage; then
     echo "linuxdeploy not found: set LINUXDEPLOY to linuxdeploy-x86_64.AppImage" >&2
     exit 1
   fi
+  command -v zsyncmake >/dev/null || { echo "zsyncmake not found (zsync)" >&2; exit 1; }
 fi
 if want deb; then
   for tool in dpkg-deb dpkg-shlibdeps patchelf; do
@@ -168,6 +169,7 @@ if [ "$SKIP_BUILD" = 0 ]; then
   profile_args=(--release)
   [ "$PROFILE" = debug ] && profile_args=()
   start=$(date +%s)
+  export HYDRAPLUS_BUILD_LABEL=$LABEL
   (cd "$REPO" && cargo build --locked -p hydra-gpui "${profile_args[@]}")
   if [[ "$SKIP_OVERLAY_LIBRARIES" = 0 ]]; then
     rustup target add "${OVERLAY_TARGETS[@]}"
@@ -382,6 +384,7 @@ APPRUN
   # scan only usr/lib for libraries newly bundled by linuxdeploy ($PAYLOAD in usr/bin was already checked above)
   python3 -I "$HERE/check-package.py" "$APPDIR/usr/lib" "$HOME_DIR"
   mv "$WORK/$OUTPUT" "$OUT/"
+  (cd "$OUT" && zsyncmake -u "$OUTPUT" -o "$OUTPUT.zsync" "$OUTPUT")
   results+=("$OUT/$OUTPUT ($(du -m "$OUT/$OUTPUT" | cut -f1) MB, $(ls "$APPDIR/usr/lib" | wc -l) bundled libraries)")
 fi
 
@@ -422,7 +425,7 @@ Version: $VERSION-$REVISION
 Architecture: amd64
 Maintainer: Hydra+ contributors
 Installed-Size: $installed_size
-Depends: $depends
+Depends: $depends, zstd
 Recommends: python3 (>= 3.10), xdg-utils
 Section: games
 Priority: optional
@@ -445,6 +448,7 @@ SCRIPT
     chmod 755 "$DEB_ROOT/DEBIAN/$script"
   done
   chmod 644 "$DEB_ROOT/DEBIAN/control"
+  python3 -I "$REPO/tools/package/make-parts.py" "$DEB_ROOT$PREFIX" "$OUT" "${NAME#hydraplus-}"
   DEB="$NAME-amd64.deb"
   # xz at level $DEB_LEVEL (default 9; dpkg-deb's own default is 6)
   dpkg-deb --root-owner-group -Zxz -z"$DEB_LEVEL" --build "$DEB_ROOT" "$OUT/$DEB" >/dev/null

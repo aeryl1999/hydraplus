@@ -342,10 +342,10 @@ pub fn redraw(cx: &mut App) {
     });
 }
 
-pub fn ask_save(
+pub(crate) fn ask_launch(
     game: &hydra_cloud_save::model::GameId,
     title: &str,
-    launch: &hydra_cloud_save::local::Launch,
+    held: &crate::saves::Held,
     cx: &mut App,
 ) -> bool {
     let Some(open) = OPEN.with(|o| o.borrow().clone()) else {
@@ -358,7 +358,7 @@ pub fn ask_save(
             }
             open.root.update(cx, |root, cx| {
                 root.launch_question
-                    .open(game.clone(), title.to_string(), launch.clone());
+                    .open(game.clone(), title.to_string(), held.clone());
                 cx.notify();
             });
         })

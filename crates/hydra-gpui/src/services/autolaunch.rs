@@ -43,9 +43,7 @@ fn app_path() -> Option<String> {
     {
         return Some(appimage.to_string_lossy().into_owned());
     }
-    std::env::current_exe()
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
+    hydra_core::self_update::program().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// The command line the OS runs at login.

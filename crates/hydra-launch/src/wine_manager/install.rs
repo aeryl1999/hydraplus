@@ -343,6 +343,7 @@ pub fn install_from(
     };
     let marker = serde_json::to_vec(&marker).map_err(|error| error.to_string())?;
     std::fs::write(root.join(MARKER), marker).map_err(error("marker"))?;
+    hydra_core::files::flush(&root).map_err(error("installing"))?;
     place(release, &root, name, tools_dir, &staging.0)
 }
 

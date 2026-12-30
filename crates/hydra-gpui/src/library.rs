@@ -29,6 +29,7 @@ use crate::Args;
 use crate::assets::{self, icon};
 use crate::card::{CardArt, CardCtx, card};
 use crate::components::menu_surface::{self, Lead, Row, Trail};
+use crate::components::{ButtonTheme, button};
 use crate::data::{self, ArtMode, CardInfo, PageFilters, Shared, ViewMode};
 use crate::frames;
 use crate::gradients::{GradientCache, paint_vertical};
@@ -40,6 +41,7 @@ use crate::theme::{self, Tween, black, ease, hex, white};
 
 mod custom_order;
 mod saves_grid;
+use saves_grid::NextStep;
 pub(crate) use saves_grid::{SaveData, Stat};
 mod drag;
 mod menu_keys;
@@ -1412,7 +1414,10 @@ impl LibraryPage {
 
         // where scanning works (Windows, Linux), Scan games is the main action
         // and Add game an icon; elsewhere Add game is the primary button
-        let actions: Vec<gpui::AnyElement> = if saves.is_some() {
+        let next_step = self.saves.as_ref().map(|saves| saves.next_step());
+        let actions: Vec<gpui::AnyElement> = if next_step == Some(NextStep::ChooseFolder) {
+            Vec::new()
+        } else if saves.is_some() {
             vec![scan.into_any_element()]
         } else if SCAN_SUPPORTED {
             vec![add.into_any_element(), scan.into_any_element()]
@@ -2002,6 +2007,7 @@ impl Render for LibraryPage {
                 .collect::<Vec<_>>()
         });
         let kind = self.empty_state();
+        let step = self.saves.as_ref().map(|saves| saves.next_step());
         // the classics icon spins: one turn a second
         let spin = (kind == "classics-importing").then(|| {
             window.request_animation_frame();
@@ -2037,7 +2043,12 @@ impl Render for LibraryPage {
                 ),
                 "hidden-loading" => ("", "library.loading", ""),
                 "hidden-failed" => ("", "library.hidden_games_load_failed", ""),
-                "saves" => ("search-24", "saves.title", "saves.page_empty"),
+                "saves" if step == Some(NextStep::ChooseFolder) => (
+                    "bp-floppy-disk",
+                    "saves.no_folder_title",
+                    "saves.no_folder_text",
+                ),
+                "saves" => ("bp-floppy-disk", "saves.title", "saves.page_empty"),
                 _ => (
                     "search-24",
                     "library.no_results",
@@ -2050,13 +2061,32 @@ impl Render for LibraryPage {
                 .as_ref()
                 .and_then(|s| s.data.problem.as_ref())
                 .map(crate::saves::message);
-            let description = if let Some(problem) = problem.filter(|_| kind == "saves") {
-                problem
-            } else if description.is_empty() {
-                SharedString::default()
-            } else {
-                self.shared.tr(description)
+            let next_step = step.filter(|_| kind == "saves");
+            let scanning = self.saves.as_ref().is_some_and(|saves| saves.scanning);
+            let next = match next_step {
+                Some(NextStep::ChooseFolder) => Some(
+                    button("saves-empty-choose", ButtonTheme::Primary)
+                        .glyph("file-directory", 16.)
+                        .label(self.shared.tr("saves.choose_folder"))
+                        .on_click(|_, _, cx| crate::saves::questions::ask_folder(cx)),
+                ),
+                Some(NextStep::Scan) => Some(
+                    button("saves-empty-scan", ButtonTheme::Primary)
+                        .glyph("sync", 16.)
+                        .label(self.shared.tr("saves.scan"))
+                        .disabled(scanning)
+                        .on_click(cx.listener(|this, _, _, cx| this.scan_saves(cx))),
+                ),
+                _ => None,
             };
+            let description =
+                if let Some(problem) = problem.filter(|_| next_step == Some(NextStep::Nothing)) {
+                    problem
+                } else if description.is_empty() {
+                    SharedString::default()
+                } else {
+                    self.shared.tr(description)
+                };
             div()
                 .absolute()
                 .left(px(24.))
@@ -2106,6 +2136,7 @@ impl Render for LibraryPage {
                         .text_color(hex(theme::BODY))
                         .child(description),
                 )
+                .children(next.map(|next| div().mt(px(12.)).child(next)))
                 // the failed hidden list's retry: plain muted text at the 13.33px
                 // control font size
                 .when(kind == "hidden-failed", |d| {

@@ -12,6 +12,7 @@ use gpui::{
 };
 use gpui_elements::editable_text::{EditableTextState, TextChanged};
 use hydra_core::api::ApiError;
+use hydra_core::local_profile;
 use hydra_core::profile::{self, ImageChange};
 use hydra_core::profile_image::{self, CropError};
 use serde_json::{Map, Value};
@@ -188,7 +189,7 @@ impl ProfilePage {
     /// Picks the avatar: animated pictures keep their frames for subscribers
     /// and become a still otherwise; then the crop.
     fn pick_avatar(&mut self, cx: &mut Context<Self>) {
-        let subscriber = app::session(cx).read(cx).has_subscription;
+        let subscriber = app::session(cx).read(cx).has_subscription || self.local_extras();
         // the dialog filter's name: "Image" (not translated)
         let label = "Image".to_string();
         let weak = cx.entity().downgrade();
@@ -301,27 +302,41 @@ impl ProfilePage {
             "displayName".into(),
             Value::String(self.edit.name_text.clone()),
         );
-        let image = self
-            .edit
-            .image
-            .clone()
-            .map(ImageChange::Upload)
-            .unwrap_or(ImageChange::Keep);
+        let image = self.edit.image.clone();
+        let local = self.local_extras();
         self.edit.saving = true;
         cx.notify();
-        let has_image = matches!(image, ImageChange::Upload(_));
+        let has_image = image.is_some();
         let api = app::api();
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
             "profile-save",
             move || {
-                profile::update_profile(
+                let animated = image
+                    .as_ref()
+                    .filter(|path| local && profile_image::metadata(path).is_animated);
+                let upload = match (&image, animated) {
+                    (_, Some(path)) => profile_image::process(path)
+                        .map(ImageChange::Upload)
+                        .unwrap_or(ImageChange::Keep),
+                    (Some(path), None) => ImageChange::Upload(path.clone()),
+                    (None, None) => ImageChange::Keep,
+                };
+                let response = profile::update_profile(
                     &api,
                     &hydra_store::http_client(),
                     fields,
-                    image,
+                    upload,
                     ImageChange::Keep,
-                )
+                )?;
+                let url = response.get("profileImageUrl").and_then(Value::as_str);
+                if let (Some(path), Some(url)) = (animated, url)
+                    && let Err(error) =
+                        local_profile::store_avatar(&local_profile::folder(), path, url)
+                {
+                    log::error!(target: "renderer", "keep avatar: {error}");
+                }
+                Ok::<_, ApiError>(response)
             },
             move |result, cx| {
                 let _ = weak.update(cx, |page, cx| {
@@ -542,15 +557,19 @@ impl ProfilePage {
         if self.edit.banner_uploading {
             return;
         }
-        if !app::session(cx).read(cx).has_subscription {
+        let local = self.local_extras();
+        if !local && !app::session(cx).read(cx).has_subscription {
             return;
         }
-        let has_banner = self
-            .profile
-            .as_ref()
-            .and_then(|p| p.get("backgroundImageUrl"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty());
+        let has_banner = if local {
+            local_profile::banner(&local_profile::folder()).is_some()
+        } else {
+            self.profile
+                .as_ref()
+                .and_then(|p| p.get("backgroundImageUrl"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        };
         if !has_banner {
             self.pick_banner(cx);
             return;
@@ -606,6 +625,20 @@ impl ProfilePage {
 
     /// Shows the picked file, PATCHes it, toasts and refetches.
     fn upload_banner(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.local_extras() {
+            match local_profile::store_banner(&local_profile::folder(), &path) {
+                Ok(_) => {
+                    toast::success(tr("user_profile.background_image_updated"), cx);
+                    self.local_banner = None;
+                    self.reload_pub(cx);
+                }
+                Err(error) => {
+                    log::error!(target: "renderer", "keep banner: {error}");
+                    toast::error(tr("user_profile.image_process_failure"), cx);
+                }
+            }
+            return;
+        }
         self.show_local_banner(&path, cx);
         self.edit.banner_uploading = true;
         cx.notify();
@@ -624,6 +657,12 @@ impl ProfilePage {
                 false,
                 move |_, cx| {
                     let _ = weak.update(cx, |page, cx| {
+                        if page.local_extras() {
+                            local_profile::remove_banner(&local_profile::folder());
+                            page.local_banner = None;
+                            page.reload_pub(cx);
+                            return;
+                        }
                         page.edit.banner_uploading = true;
                         page.update_banner(ImageChange::Remove, cx);
                         cx.notify();

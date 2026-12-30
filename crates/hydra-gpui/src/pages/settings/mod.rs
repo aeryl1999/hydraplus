@@ -1,6 +1,7 @@
 //! pages/settings: a bordered box (24px in, radius 8, shadow) with the
 //! category list (220..320px, dark) and the scrolling panel.
 
+pub mod about;
 pub(crate) mod account;
 mod appearance;
 pub(crate) mod compat;
@@ -79,7 +80,17 @@ fn categories(cx: &gpui::App) -> Vec<(&'static str, SharedString, &'static str)>
     if cfg!(target_os = "linux") {
         list.push(("wine_manager", tr("wine_manager.title"), "hydraplus"));
     }
+    list.push(("about", tr("updates.title"), "hydraplus"));
     list
+}
+
+pub(super) const HYDRA_PLUS_WIDTH: f32 = 880.;
+
+fn is_hydra_plus(id: &str) -> bool {
+    matches!(
+        id,
+        "saves" | "steam_import" | "custom_theme" | "wine_manager" | "about"
+    )
 }
 
 fn category_icon(id: &str) -> &'static str {
@@ -91,10 +102,11 @@ fn category_icon(id: &str) -> &'static str {
         "content_gameplay" => "play",
         "screenshots" => "camera",
         "integrations" => "cloud",
-        "saves" => "history",
+        "saves" => "bp-floppy-disk",
         "steam_import" => "steam-logo",
         "custom_theme" => "image",
         "wine_manager" => "wine",
+        "about" => "info-14",
         "compatibility" => "wrench",
         "account_privacy" => "shield-check",
         _ => "gamepad-2",
@@ -174,6 +186,7 @@ impl SettingsPage {
         let url_focus = trackers_url.read(cx).focus_handle(cx);
         let custom_theme = crate::custom_theme::settings::entity(cx);
         let wine = wine_manager::entity(cx);
+        let about = about::entity(cx);
         let mut subs = vec![
             // the speed limit is saved when its field loses focus
             cx.on_focus_out(&speed_focus, window, |page: &mut SettingsPage, _, _, cx| {
@@ -195,6 +208,7 @@ impl SettingsPage {
             cx.observe(&app::session(cx), |_, _, cx| cx.notify()),
             cx.observe(&custom_theme, |_, _, cx| cx.notify()),
             cx.observe(&wine, |_, _, cx| cx.notify()),
+            cx.observe(&about, |_, _, cx| cx.notify()),
             // the Steam card refreshes when the window gets focus
             cx.observe_window_activation(window, |page: &mut SettingsPage, window, cx| {
                 if window.is_window_active() && page.category == "integrations" {
@@ -1814,6 +1828,24 @@ impl SettingsPage {
                             .text_color(hex(theme::BODY)),
                     ),
             );
+        let souvenirs_bounds = self.souvenirs_toggle.clone();
+        let souvenirs = div()
+            .relative()
+            .child(self.check(
+                "enableAchievementSouvenirs",
+                tr("settings.enable_achievement_souvenirs"),
+                pref_bool(&p, "enableAchievementSouvenirs"),
+                true,
+                cx,
+            ))
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| souvenirs_bounds.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
         let library_rows = rows(self, &library, cx);
         let classics_rows = rows(self, &classics, cx);
         div()
@@ -1830,7 +1862,8 @@ impl SettingsPage {
                         pref_bool(&p, "enableGogAchievements"),
                         true,
                         cx,
-                    )),
+                    ))
+                    .child(souvenirs),
             )
             .child(group(tr("settings.library_appearance")).children(library_rows))
             .child(group(tr("settings.classics_appearance")).children(classics_rows))
@@ -2022,6 +2055,19 @@ impl Render for SettingsPage {
                                     })
                                     .map(|d| crate::custom_theme::apply::text(d, label_slot))
                                     .child(text.clone()),
+                            )
+                            .when(
+                                id == "about" && crate::services::updates::has_update(),
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .ml_auto()
+                                            .size(px(8.))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .bg(hex(0x16b195)),
+                                    )
+                                },
                             ),
                     )
                     .into_any_element()
@@ -2037,6 +2083,7 @@ impl Render for SettingsPage {
             "custom_theme" => Some(crate::custom_theme::settings::entity(cx).into_any_element()),
             "steam_import" => Some(crate::services::steam_import::settings_panel()),
             "wine_manager" => Some(wine_manager::entity(cx).into_any_element()),
+            "about" => Some(about::entity(cx).into_any_element()),
             "downloads" => Some(self.downloads(window, cx)),
             "notifications" => Some(self.notifications(window, cx)),
             "content_gameplay" => Some(self.content(cx)),
@@ -2053,12 +2100,8 @@ impl Render for SettingsPage {
                 let page = crate::custom_theme::settings::entity(cx);
                 page.update(cx, |page, cx| page.title_buttons(cx))
             })
-            .flatten()
-            .or_else(|| {
-                (self.category == "wine_manager")
-                    .then(|| wine_manager::entity(cx).update(cx, |page, cx| page.title_buttons(cx)))
-                    .flatten()
-            });
+            .flatten();
+        let own = is_hydra_plus(self.category);
         let column = div()
             .p(px(20.))
             .flex()
@@ -2068,6 +2111,7 @@ impl Render for SettingsPage {
                 d.child(
                     div()
                         .h(px(28.))
+                        .when(own, |d| d.max_w(px(HYDRA_PLUS_WIDTH)))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -2091,7 +2135,16 @@ impl Render for SettingsPage {
                         .children(title_buttons),
                 )
             })
-            .children(panel);
+            .children(panel.map(|panel| {
+                if own {
+                    div()
+                        .max_w(px(HYDRA_PLUS_WIDTH))
+                        .child(panel)
+                        .into_any_element()
+                } else {
+                    panel
+                }
+            }));
         if self.debrid_running(now) {
             window.request_animation_frame();
         }

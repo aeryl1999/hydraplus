@@ -26,8 +26,11 @@ Hydra.
 
 - `Autosave` Saves your progress automatically. Customize the folder, timing and limits
 - `Saves manager` See and manage every game's saves, also in Big Picture
+- `Wine Manager` Download, update and delete Proton versions. Move, recreate or delete a game's prefix without losing its saves
 - `Steam import` Adds your installed games and starts them through Steam
 - `Custom Theme` Set your own background and achievement sound, with no CSS
+- `Local profile` Keep a banner, an animated picture and souvenirs on this PC, with no subscription
+- `Self-update` Downloads only what changed, checks it, then updates from Settings > About
 - `No analytics` Sends no usage analytics
 - `No Hydra Cloud ads` No checkout, gifts or upgrade prompts
 - `Side by side` Installs beside the official Hydra
@@ -54,14 +57,13 @@ Hydra.
 | **Debian, Ubuntu** | `sudo apt install ./hydraplus-*-amd64.deb` |
 
 Files are on the [Releases](https://github.com/aeryl1999/hydraplus/releases)
-page. There is no updater: install a newer build over the old one.
+page. From v1.0.2 on, Hydra+ updates itself in Settings > About. To update from
+an older version, install the new file over it.
 
 ## Planned features
 
 Work in progress.
 
-- `Proton Manager` Download and manage Proton versions
-- `Prefix tools` Delete, recreate or transfer a game's prefix without harming its saves, using Autosave
 - `Performance toggles` One click for Mako, OptiScaler and vkBasalt, with frame generation and an FPS cap
 
 Feature requests are welcome.

@@ -32,6 +32,7 @@ mod stubs {
         false
     }
     pub fn prepare(_game_key: &str, _reason: Reason) {}
+    pub fn prepare_at_launch(_game_key: &str, _reason: Reason) {}
     pub fn stop(_game_key: &str, _reason: Option<Reason>) {}
     pub fn stop_all(_reason: Option<Reason>) {}
 }
@@ -43,12 +44,9 @@ mod imp {
     use std::sync::{OnceLock, mpsc};
     use std::time::Duration;
 
-    /// The share's subscription check (60_000 ms).
-    const SUBSCRIPTION_CHECK: Duration = Duration::from_secs(60);
-
     use hydra_capture::Frame;
     pub use hydra_capture::wayland::Reason;
-    use hydra_capture::wayland::{Failure, Registry, State};
+    use hydra_capture::wayland::{Failure, Registry, ShareTokens, State};
     use hydra_capture::window_capture::CaptureError;
     use hydra_db::keys;
     use serde_json::Value;
@@ -62,8 +60,42 @@ mod imp {
 
     fn registry() -> &'static Registry {
         static REGISTRY: OnceLock<Registry> = OnceLock::new();
-        REGISTRY
-            .get_or_init(|| Registry::new(hydra_capture::wayland::portal_opener(FIRST_FRAME_WAIT)))
+        REGISTRY.get_or_init(|| {
+            Registry::new(hydra_capture::wayland::portal_opener(
+                FIRST_FRAME_WAIT,
+                Box::new(SavedTokens),
+            ))
+        })
+    }
+
+    struct SavedTokens;
+
+    impl ShareTokens for SavedTokens {
+        fn load(&self, share_key: &str) -> Option<String> {
+            super::super::service()?
+                .db
+                .get_in(keys::WAYLAND_SHARE_TOKENS, share_key)
+        }
+
+        fn store(&self, share_key: &str, token: Option<&str>) {
+            let Some(service) = super::super::service() else {
+                return;
+            };
+            let stored = match token {
+                Some(token) => service
+                    .db
+                    .put_in(keys::WAYLAND_SHARE_TOKENS, share_key, &token),
+                None => service.db.delete_in(keys::WAYLAND_SHARE_TOKENS, share_key),
+            };
+            if let Err(error) = stored {
+                log::warn!("screenshots: could not save the window share token: {error}");
+            }
+        }
+    }
+
+    /// Whether the game's window can be shared without asking.
+    pub fn is_remembered(game_key: &str) -> bool {
+        SavedTokens.load(&share_key(game_key)).is_some()
     }
 
     /// A Wayland session and the app on Wayland (`--x11` drops
@@ -73,7 +105,7 @@ mod imp {
             && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
     }
 
-    /// Screenshots on, or achievement souvenirs on for a subscriber.
+    /// Screenshots on, or achievement souvenirs on.
     fn eligible(reason: Reason) -> bool {
         let Some(service) = super::super::service() else {
             return false;
@@ -81,13 +113,12 @@ mod imp {
         match reason {
             Reason::Screenshot => service.resolved().enabled,
             Reason::Souvenir => {
-                service.has_active_subscription()
-                    && service
-                        .preferences()
-                        .get("enableAchievementSouvenirs")
-                        .and_then(Value::as_bool)
-                        // souvenirs: off by default on Linux
-                        .unwrap_or(false)
+                service
+                    .preferences()
+                    .get("enableAchievementSouvenirs")
+                    .and_then(Value::as_bool)
+                    // souvenirs: off by default on Linux
+                    .unwrap_or(false)
             }
         }
     }
@@ -109,49 +140,7 @@ mod imp {
         if !is_capture_backend() {
             return;
         }
-        if reason == Reason::Souvenir
-            && !super::super::service().is_some_and(|s| s.has_active_subscription())
-        {
-            return;
-        }
         registry().prepare(game_key, &share_key(game_key), reason, &eligible);
-        if registry().state(game_key) == State::Ready {
-            watch_subscription(game_key);
-        }
-    }
-
-    /// The share's subscription check: every 60s while it's ready, a lost
-    /// subscription stops its souvenir reason. One watcher per game.
-    fn watch_subscription(game_key: &str) {
-        static WATCHED: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-            OnceLock::new();
-        let watched = WATCHED.get_or_init(Default::default);
-        if !watched
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(game_key.to_string())
-        {
-            return;
-        }
-        let game_key = game_key.to_string();
-        let _ = std::thread::Builder::new()
-            .name("wayland-share-subscription".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(SUBSCRIPTION_CHECK);
-                    if registry().state(&game_key) != State::Ready {
-                        break;
-                    }
-                    if !super::super::service().is_some_and(|s| s.has_active_subscription()) {
-                        stop(&game_key, Some(Reason::Souvenir));
-                        break;
-                    }
-                }
-                watched
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&game_key);
-            });
     }
 
     /// Ask for the game's share, on a worker (the prompt can stay open as
@@ -166,6 +155,14 @@ mod imp {
             .spawn(move || prepare_now(&game_key, reason));
     }
 
+    /// Ask at launch only for a window that isn't remembered: a remembered
+    /// one is restored at the first capture, when the game's window exists.
+    pub fn prepare_at_launch(game_key: &str, reason: Reason) {
+        if !is_remembered(game_key) {
+            prepare(game_key, reason);
+        }
+    }
+
     pub fn stop(game_key: &str, reason: Option<Reason>) {
         registry().stop(game_key, reason);
     }
@@ -176,6 +173,7 @@ mod imp {
 
     /// A frame for a souvenir (waits for the prompt).
     pub fn capture_frame(game_key: &str) -> Result<Frame, CaptureError> {
+        prepare_now(game_key, Reason::Souvenir);
         registry().frame(game_key, None)
     }
 

@@ -22,6 +22,7 @@ use crate::assets::icon;
 use crate::components::modal::{ModalAnim, ModalSpec, modal_frame_sized};
 use crate::components::text_field::{FieldTheme, text_field, text_state};
 use crate::components::{ButtonTheme, button, toast};
+use crate::services::wine_manager::MissingBackup;
 use crate::theme::{self, ease, hex, white};
 use crate::ui_thread;
 
@@ -46,7 +47,7 @@ enum Question {
     Save {
         game: GameId,
         title: String,
-        launch: Launch,
+        held: Held,
         picked: usize,
     },
 }
@@ -58,48 +59,167 @@ pub struct Questions {
     opener: crate::components::focus::Opener,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Held {
+    Save(Launch),
+    Backup { missing: MissingBackup, again: bool },
+}
+
+impl Held {
+    pub fn backup(missing: MissingBackup) -> Self {
+        Held::Backup {
+            missing,
+            again: false,
+        }
+    }
+
+    pub fn still_missing(&mut self, tried: &MissingBackup) {
+        if let Held::Backup { missing, again } = self
+            && missing == tried
+        {
+            *again = true;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Reply {
+    Play(Answer),
+    TryAgain(MissingBackup),
+    StartFresh(MissingBackup),
+}
+
+impl Reply {
+    pub fn keeps_open(&self) -> bool {
+        matches!(self, Reply::TryAgain(_))
+    }
+
+    pub fn act(
+        self,
+        game: GameId,
+        still_missing: impl FnOnce(&MissingBackup, &mut App) + Send + 'static,
+        found: impl FnOnce(&mut App) -> bool + Send + 'static,
+        cx: &mut App,
+    ) {
+        let play = |game: &GameId, cx: &mut App| {
+            crate::services::games::play(&game.shop, &game.object_id, cx)
+        };
+        match self {
+            Reply::Play(answer) => super::play_with(&game, answer, cx),
+            Reply::TryAgain(missing) => ui_thread::spawn(
+                "prefix-backup-again",
+                move || (missing.is_back(), missing),
+                move |(back, missing), cx| {
+                    if !back {
+                        still_missing(&missing, cx);
+                    } else if found(cx) {
+                        play(&game, cx);
+                    }
+                },
+            ),
+            Reply::StartFresh(missing) => ui_thread::spawn(
+                "prefix-start-fresh",
+                move || missing.start_fresh(),
+                move |done, cx| match done {
+                    Ok(()) => play(&game, cx),
+                    Err(error) => toast::error_with(
+                        tr("wine_manager.prefix_failed"),
+                        error,
+                        toast::DEFAULT_MS,
+                        cx,
+                    ),
+                },
+            ),
+        }
+    }
+}
+
+pub(crate) struct HeldSide {
+    pub title: SharedString,
+    pub details: SharedString,
+}
+
 pub(crate) struct HeldLaunch {
     pub title: SharedString,
     pub text: SharedString,
-    pub sides: Vec<Side>,
+    pub sides: Vec<HeldSide>,
     pub choose: bool,
-    pub answers: Vec<(SharedString, Answer)>,
+    pub drive: bool,
+    pub note: Option<SharedString>,
+    pub answers: Vec<(SharedString, Reply)>,
 }
 
-fn answers_to(launch: &Launch, picked: usize) -> Option<Vec<Answer>> {
-    Some(match launch {
+fn answers_to(held: &Held, picked: usize) -> Option<Vec<Reply>> {
+    let launch = match held {
+        Held::Save(launch) => launch,
+        Held::Backup { missing, .. } => {
+            return Some(vec![
+                Reply::StartFresh(missing.clone()),
+                Reply::TryAgain(missing.clone()),
+            ]);
+        }
+    };
+    let answers = match launch {
         Launch::Ready => return None,
         Launch::Missing(side) => vec![Answer::From(None), Answer::From(side.id.clone())],
         Launch::Arriving(_) => vec![Answer::GoAhead],
         Launch::Choose(sides) => vec![Answer::From(sides.get(picked)?.id.clone())],
-    })
+    };
+    Some(answers.into_iter().map(Reply::Play).collect())
 }
 
-pub(crate) fn held_launch(title: &str, launch: &Launch, picked: usize) -> Option<HeldLaunch> {
-    let answers = answers_to(launch, picked)?;
-    let (key, sides, labels) = match launch {
-        Launch::Ready => return None,
-        Launch::Missing(side) => (
-            "missing",
-            vec![side.clone()],
+fn backup_side(missing: &MissingBackup) -> HeldSide {
+    let taken = hydra_launch::wine_manager::backup::taken_ms(&missing.archive)
+        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
+        .map(|time| super::when(&time.to_rfc3339()))
+        .unwrap_or_default();
+    let folder = missing.archive.parent().unwrap_or(&missing.archive);
+    HeldSide {
+        title: tr_with(
+            "wine_manager.missing_backup_date",
+            &[("date", taken.as_ref().into())],
+        ),
+        details: folder.to_string_lossy().into_owned().into(),
+    }
+}
+
+pub(crate) fn held_launch(title: &str, held: &Held, picked: usize) -> Option<HeldLaunch> {
+    let answers = answers_to(held, picked)?;
+    let save = |side: &Side| HeldSide {
+        title: side.device_name.clone().into(),
+        details: super::side_details(side),
+    };
+    let (key, sides, labels) = match held {
+        Held::Backup { missing, .. } => (
+            "wine_manager.missing_backup",
+            vec![backup_side(missing)],
+            vec![tr("wine_manager.start_fresh"), tr("wine_manager.try_again")],
+        ),
+        Held::Save(Launch::Ready) => return None,
+        Held::Save(Launch::Missing(side)) => (
+            "saves.missing",
+            vec![save(side)],
             vec![tr("saves.start_over"), tr("saves.restore")],
         ),
-        Launch::Arriving(side) => (
-            "arriving",
-            vec![side.clone()],
+        Held::Save(Launch::Arriving(side)) => (
+            "saves.arriving",
+            vec![save(side)],
             vec![tr("saves.start_anyway")],
         ),
-        Launch::Choose(sides) => {
+        Held::Save(Launch::Choose(sides)) => {
             let device = sides.get(picked)?.device_name.as_str().into();
             let label = tr_with("saves.continue_with", &[("device", device)]);
-            ("which", sides.clone(), vec![label])
+            ("saves.which", sides.iter().map(save).collect(), vec![label])
         }
     };
     Some(HeldLaunch {
-        title: tr_with(&format!("saves.{key}"), &[("game", title.into())]),
-        text: tr(&format!("saves.{key}_text")),
+        title: tr_with(key, &[("game", title.into())]),
+        text: tr(&format!("{key}_text")),
         sides,
-        choose: matches!(launch, Launch::Choose(_)),
+        choose: matches!(held, Held::Save(Launch::Choose(_))),
+        drive: matches!(held, Held::Backup { .. }),
+        note: matches!(held, Held::Backup { again: true, .. })
+            .then(|| tr("wine_manager.still_missing")),
         answers: labels.into_iter().zip(answers).collect(),
     })
 }
@@ -170,12 +290,12 @@ pub fn ask_folder(cx: &mut App) {
     );
 }
 
-pub fn ask_save(game: GameId, title: String, launch: Launch, cx: &mut App) {
+pub(super) fn ask_launch(game: GameId, title: String, held: Held, cx: &mut App) {
     show(
         Question::Save {
             game,
             title,
-            launch,
+            held,
             picked: 0,
         },
         cx,
@@ -235,13 +355,15 @@ impl Questions {
                                 q.close(cx);
                             }
                         });
-                        toast::success(
-                            tr_with(
-                                "saves.folder_set",
-                                &[("folder", folder.to_string_lossy().as_ref().into())],
-                            ),
-                            cx,
-                        );
+                        if !first {
+                            toast::success(
+                                tr_with(
+                                    "saves.folder_set",
+                                    &[("folder", folder.to_string_lossy().as_ref().into())],
+                                ),
+                                cx,
+                            );
+                        }
                     }
                     Err(error) => {
                         let _ = weak.update(cx, |q, cx| q.folder_error(super::message(&error), cx));
@@ -282,13 +404,45 @@ impl Questions {
         self.use_folder(location.join(name), true, cx);
     }
 
-    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+    fn answer(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let Some((Question::Save { game, .. }, _)) = self.open.as_ref() else {
             return;
         };
         let game = game.clone();
-        self.close(cx);
-        cx.defer(move |cx| super::play_with(&game, answer, cx));
+        if !reply.keeps_open() {
+            self.close(cx);
+        }
+        let (weak, asked) = (cx.entity().downgrade(), game.clone());
+        let entity = weak.clone();
+        cx.defer(move |cx| {
+            reply.act(
+                game,
+                move |missing, cx| {
+                    let _ = weak.update(cx, |q, cx| {
+                        if let Some((Question::Save { held, .. }, _)) = q.open.as_mut() {
+                            held.still_missing(missing);
+                            cx.notify();
+                        }
+                    });
+                },
+                move |cx| {
+                    entity
+                        .update(cx, |q, cx| {
+                            let waiting = matches!(
+                                &q.open,
+                                Some((Question::Save { game, .. }, anim))
+                                    if *game == asked && !anim.closing
+                            );
+                            if waiting {
+                                q.close(cx);
+                            }
+                            waiting
+                        })
+                        .unwrap_or(false)
+                },
+                cx,
+            )
+        });
     }
 
     fn folder(
@@ -483,6 +637,15 @@ impl Questions {
                                         .text_color(hex(theme::MUTED)),
                                 )
                         })
+                        .when(held.drive, |d| {
+                            d.child(
+                                svg()
+                                    .path(icon("hard-drive-18"))
+                                    .size(px(20.))
+                                    .flex_none()
+                                    .text_color(hex(theme::MUTED)),
+                            )
+                        })
                         .child(side_text(side))
                 })),
             )
@@ -511,6 +674,13 @@ impl Questions {
                             }),
                     ),
             )
+            .children(held.note.map(|note| {
+                div()
+                    .text_right()
+                    .text_size(px(theme::HINT_SIZE))
+                    .text_color(hex(theme::WARNING))
+                    .child(note)
+            }))
             .into_any_element()
     }
 
@@ -636,7 +806,7 @@ fn actions() -> gpui::Div {
     div().flex().justify_end().gap(px(8.))
 }
 
-fn side_text(side: &Side) -> gpui::Div {
+fn side_text(side: &HeldSide) -> gpui::Div {
     column(2.)
         .flex_1()
         .min_w_0()
@@ -644,13 +814,13 @@ fn side_text(side: &Side) -> gpui::Div {
             div()
                 .font_weight(FontWeight::BOLD)
                 .text_color(hex(theme::MUTED))
-                .child(side.device_name.clone()),
+                .child(side.title.clone()),
         )
         .child(
             div()
                 .text_size(px(theme::HINT_SIZE))
                 .text_color(hex(theme::BODY))
-                .child(super::side_details(side)),
+                .child(side.details.clone()),
         )
 }
 
@@ -715,11 +885,11 @@ impl Render for Questions {
             ),
             Question::Save {
                 title,
-                launch,
+                held,
                 picked,
                 ..
             } => {
-                let Some(held) = held_launch(title, launch, *picked) else {
+                let Some(held) = held_launch(title, held, *picked) else {
                     return div().into_any_element();
                 };
                 (held.title.clone(), None, self.held(held, *picked, cx))
@@ -774,13 +944,27 @@ mod tests {
                 files: 1,
                 size: 1,
             }).collect();
-            let choose = answers_to(&Launch::Choose(sides.clone()), picked);
-            let expected = ids.get(picked).map(|id| vec![Answer::From(id.clone())]);
+            let choose = answers_to(&Held::Save(Launch::Choose(sides.clone())), picked);
+            let expected = ids.get(picked).map(|id| vec![Reply::Play(Answer::From(id.clone()))]);
             prop_assert_eq!(choose, expected);
-            let missing = answers_to(&Launch::Missing(sides[0].clone()), picked).unwrap();
-            prop_assert_eq!(missing.last(), Some(&Answer::From(ids[0].clone())));
-            let arriving = answers_to(&Launch::Arriving(sides[0].clone()), picked).unwrap();
-            prop_assert_eq!(arriving, vec![Answer::GoAhead]);
+            let missing = answers_to(&Held::Save(Launch::Missing(sides[0].clone())), picked).unwrap();
+            prop_assert_eq!(missing.last(), Some(&Reply::Play(Answer::From(ids[0].clone()))));
+            let arriving = answers_to(&Held::Save(Launch::Arriving(sides[0].clone())), picked).unwrap();
+            prop_assert_eq!(arriving, vec![Reply::Play(Answer::GoAhead)]);
+        }
+
+        #[test]
+        fn only_the_backup_that_was_tried_is_said_to_be_missing(a in "[a-z]{1,6}", b in "[a-z]{1,6}") {
+            let missing = |name: &str| MissingBackup {
+                prefix: "/prefix".into(),
+                archive: PathBuf::from(format!("/usb/{name}/1.tar.zst")),
+            };
+            let mut held = Held::backup(missing(&a));
+            held.still_missing(&missing(&b));
+            prop_assert_eq!(held == Held::backup(missing(&a)), a != b);
+            let replies = answers_to(&held, 0).unwrap();
+            prop_assert_eq!(replies.last(), Some(&Reply::TryAgain(missing(&a))));
+            prop_assert!(replies.iter().filter(|reply| reply.keeps_open()).count() == 1);
         }
     }
 }

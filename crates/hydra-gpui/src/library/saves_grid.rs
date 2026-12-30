@@ -50,6 +50,13 @@ pub(super) struct SavesMode {
     pub scanning: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum NextStep {
+    ChooseFolder,
+    Scan,
+    Nothing,
+}
+
 /// A game's snapshots, over every copy of it in the library.
 fn stat<'a>(data: &'a SaveData, group: &Presentation) -> Option<&'a Stat> {
     custom_order::group_keys(group)
@@ -60,6 +67,14 @@ fn stat<'a>(data: &'a SaveData, group: &Presentation) -> Option<&'a Stat> {
 impl SavesMode {
     pub fn keep(&self, group: &Presentation) -> bool {
         stat(&self.data, group).is_some()
+    }
+
+    pub fn next_step(&self) -> NextStep {
+        match &self.data.problem {
+            None => NextStep::Scan,
+            Some(problem) if problem.contains("local_saves_no_folder") => NextStep::ChooseFolder,
+            Some(_) => NextStep::Nothing,
+        }
     }
 
     /// The Library's badges say nothing about saves.
@@ -296,6 +311,23 @@ impl LibraryPage {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn an_empty_page_offers_the_step_that_can_work() {
+        let step = |problem: Option<&str>| {
+            SavesMode {
+                data: SaveData {
+                    problem: problem.map(hydra_cloud_save::Error::new),
+                    ..SaveData::default()
+                },
+                ..SavesMode::default()
+            }
+            .next_step()
+        };
+        assert_eq!(step(Some("local_saves_no_folder")), NextStep::ChooseFolder);
+        assert_eq!(step(None), NextStep::Scan);
+        assert_eq!(step(Some("local_saves_folder_missing")), NextStep::Nothing);
+    }
 
     proptest! {
         /// The bug: the Library's filters hid games on the Saves page.

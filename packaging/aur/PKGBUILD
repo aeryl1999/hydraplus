@@ -11,7 +11,7 @@ license=('LicenseRef-Apache-2.0-with-Commons-Clause')
 # the deb's Depends (dpkg-shlibdeps), as Arch packages, plus Vulkan, which
 # GPUI loads at run time: the loader and a driver (mesa's vulkan-radeon or
 # vulkan-intel, nvidia-utils, ...)
-depends=('alsa-lib'
+depends=('alsa-lib' 'zstd'
          'dav1d'
          'fontconfig'
          'gcc-libs'

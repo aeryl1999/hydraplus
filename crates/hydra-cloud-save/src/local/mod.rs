@@ -170,34 +170,40 @@ fn lock(mutex: &'static Mutex<()>) -> MutexGuard<'static, ()> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn read_settings(ctx: &Ctx) -> Settings {
+fn read_settings(ctx: &Ctx) -> Result<Settings> {
     let path = ctx.user_data.join("local-saves.json");
-    let settings = match std::fs::read(&path) {
+    match std::fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(settings) => return settings,
+            Ok(settings) => return Ok(settings),
             Err(error) => {
                 log::error!("[Saves] local-saves.json is damaged, starting a new one: {error}");
                 let _ = std::fs::rename(&path, path.with_extension("json.damaged"));
-                Settings::default()
             }
         },
-        Err(_) => Settings::default(),
-    };
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return fail(format!("local_saves_io: read {}: {error}", path.display()));
+        }
+    }
     // the device id must stay the same from now on
+    let settings = Settings::default();
     if let Err(error) = store::write_json(&path, &settings) {
         log::error!("[Saves] Couldn't write local-saves.json: {error}");
     }
-    settings
+    Ok(settings)
 }
 
 pub fn settings(ctx: &Ctx) -> Settings {
     let _lock = lock(&SETTINGS);
-    read_settings(ctx)
+    read_settings(ctx).unwrap_or_else(|error| {
+        log::error!("[Saves] {error}");
+        Settings::default()
+    })
 }
 
 pub fn update_settings(ctx: &Ctx, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
     let _lock = lock(&SETTINGS);
-    let mut settings = read_settings(ctx);
+    let mut settings = read_settings(ctx)?;
     let before = settings.clone();
     change(&mut settings);
     // most snapshots change nothing: no disk write for those

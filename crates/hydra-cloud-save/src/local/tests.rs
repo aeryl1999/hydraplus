@@ -643,3 +643,49 @@ mod exclusions {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn settings_that_cannot_be_read_are_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, pc, _) = two_pcs();
+    let before = update_settings(&pc.ctx, |s| s.limit = 77).unwrap();
+    let path = pc.ctx.user_data.join("local-saves.json");
+    let allow = |mode| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o000);
+    settings(&pc.ctx);
+    let changed = update_settings(&pc.ctx, |s| s.asked = true);
+    allow(0o600);
+    assert!(changed.is_err());
+    assert_eq!(settings(&pc.ctx), before);
+}
+
+#[cfg(unix)]
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]
+    #[test]
+    fn a_change_to_the_settings_is_kept_or_refused_but_never_loses_others(
+        changes in proptest::collection::vec((proptest::bool::ANY, 1usize..500), 1..12),
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, pc, _) = two_pcs();
+        let mut expected = settings(&pc.ctx);
+        let path = pc.ctx.user_data.join("local-saves.json");
+        for (readable, limit) in changes {
+            let allow = |mode| {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            allow(if readable { 0o600 } else { 0o000 });
+            settings(&pc.ctx);
+            let changed = update_settings(&pc.ctx, |s| s.limit = limit as _);
+            allow(0o600);
+            proptest::prop_assert_eq!(changed.is_ok(), readable);
+            if readable {
+                expected.limit = limit as _;
+            }
+            proptest::prop_assert_eq!(&settings(&pc.ctx), &expected);
+        }
+    }
+}

@@ -425,6 +425,10 @@ impl ProfilePage {
         let Some(id) = self.lightbox.open_id.clone() else {
             return;
         };
+        if self.souvenirs.local {
+            self.confirm_delete_local(id, cx);
+            return;
+        }
         let weak = cx.entity().downgrade();
         modal::confirm(
             Confirm::new(
@@ -583,6 +587,7 @@ impl ProfilePage {
         let liking = self.souvenirs.liking.contains(&id);
         let private = text(&item, "visibility") == "PRIVATE";
         let me = self.is_me();
+        let local = self.souvenirs.local;
         let can_like = app::session(cx).read(cx).signed_in;
         // sizes: the picture fits 90% of the window minus the info bar
         let reserved = if room_w <= 900.0 { 260.0 } else { 196.0 };
@@ -708,32 +713,32 @@ impl ProfilePage {
                     )
                     .child(label)
             };
-        let mut actions = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(crate::components::grow::scaled(like, like_scale));
+        let mut actions = div().flex().items_center().gap(px(8.)).when(!local, |d| {
+            d.child(crate::components::grow::scaled(like, like_scale))
+        });
         if me {
             let updating = self.lightbox.visibility.contains(&id);
             let deleting = self.lightbox.deleting.contains(&id);
             actions = actions
-                .child(
-                    outline(
-                        "lightbox-visibility",
-                        if private { "eye-closed-16" } else { "eye-16" },
-                        tr(if private {
-                            "user_profile.show_souvenir"
-                        } else {
-                            "user_profile.hide_souvenir"
-                        }),
-                        !updating,
-                    )
-                    .when(!updating && interactive, |d| {
-                        d.on_click(
-                            cx.listener(|page, _, _, cx| page.toggle_souvenir_visibility(cx)),
+                .when(!local, |d| {
+                    d.child(
+                        outline(
+                            "lightbox-visibility",
+                            if private { "eye-closed-16" } else { "eye-16" },
+                            tr(if private {
+                                "user_profile.show_souvenir"
+                            } else {
+                                "user_profile.hide_souvenir"
+                            }),
+                            !updating,
                         )
-                    }),
-                )
+                        .when(!updating && interactive, |d| {
+                            d.on_click(
+                                cx.listener(|page, _, _, cx| page.toggle_souvenir_visibility(cx)),
+                            )
+                        }),
+                    )
+                })
                 .child(
                     div()
                         .id(("lightbox-delete", slide_index))

@@ -1341,7 +1341,7 @@ impl Sidebar {
             ))
             .child(entry(
                 "saves",
-                glyph_el("history", RouteName::Saves),
+                glyph_el("bp-floppy-disk", RouteName::Saves),
                 tr("saves.title"),
                 "/saves",
                 RouteName::Saves,

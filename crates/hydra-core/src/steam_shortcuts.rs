@@ -291,7 +291,7 @@ pub fn hydra_executable_path() -> String {
         };
         return format!("/snap/bin/{command}");
     }
-    std::env::current_exe()
+    crate::self_update::program()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default()
 }

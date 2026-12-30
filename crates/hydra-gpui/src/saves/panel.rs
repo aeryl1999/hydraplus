@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use gpui::{
@@ -234,7 +235,15 @@ pub fn general(cx: &App) -> Settings {
 }
 
 /// Something here changed: what shows it reads it again.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
+}
+
 pub(crate) fn changed(cx: &mut App) {
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+    cx.refresh_windows();
     let Some((panels, general)) = cx.try_global::<Panels>().map(|p| {
         let panels = [&p.0, &p.2, &p.3, &p.4, &p.5].map(Entity::clone);
         (panels, p.1.clone())
@@ -1166,6 +1175,7 @@ impl GameSaves {
                 ButtonTheme::Outline,
             )
             .small(true)
+            .glyph("plus-14", 14.)
             .label(label)
             .on_click(cx.listener(move |s: &mut Self, _, _, cx| on_add(s, cx)))
         });
@@ -1191,7 +1201,7 @@ impl GameSaves {
                 .child(compact::name(item))
                 .child(mini(
                     SharedString::from(format!("saves-{what}-remove-{i}")),
-                    "trash",
+                    "trash-14",
                     tr("saves.remove"),
                     move |_, cx| {
                         let _ = weak.update(cx, |s, _| on_remove(s, i));
@@ -1447,7 +1457,7 @@ impl GameSaves {
                 .children(error)
                 .child(
                     gpui::svg()
-                        .path(crate::assets::icon("history"))
+                        .path(crate::assets::icon("bp-floppy-disk"))
                         .size(px(40.))
                         .text_color(theme::with_alpha(hex(theme::BODY), 0.6)),
                 )
@@ -1455,7 +1465,7 @@ impl GameSaves {
                 .child(small(tr("saves.empty_text")).max_w(px(420.)).text_center())
                 .child(
                     button("saves-create", ButtonTheme::Primary)
-                        .label(tr("saves.create_snapshot"))
+                        .label(tr("saves.take"))
                         .on_click(move |_, _, _| super::take_now(game.clone())),
                 );
         }

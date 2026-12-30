@@ -600,6 +600,31 @@ mod tests {
             assert!(text.contains("Hydra") && !text.contains("Hydra+"), "{key}");
         }
     }
+
+    #[test]
+    fn update_texts_match_in_english_and_portuguese() {
+        let texts = |code| {
+            let strings = &super::table(code).unwrap().strings;
+            let mut found: Vec<_> = strings
+                .iter()
+                .filter(|(key, _)| key.starts_with("updates."))
+                .map(|(key, text)| {
+                    assert!(!text.trim().is_empty(), "{code} {key}");
+                    let mut values: Vec<_> = text
+                        .split("{{")
+                        .skip(1)
+                        .map(|rest| rest.split("}}").next().unwrap())
+                        .collect();
+                    values.sort_unstable();
+                    (key.as_str(), values)
+                })
+                .collect();
+            found.sort_unstable();
+            found
+        };
+        assert!(!texts("en").is_empty());
+        assert_eq!(texts("en"), texts("pt-BR"));
+    }
 }
 
 #[cfg(test)]

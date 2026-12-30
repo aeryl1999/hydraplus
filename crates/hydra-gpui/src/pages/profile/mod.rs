@@ -8,6 +8,7 @@ mod forms;
 mod hero;
 mod library;
 mod lightbox;
+mod local_souvenirs;
 mod missions;
 mod modals;
 pub(crate) mod pills;
@@ -28,7 +29,8 @@ use gpui::{
     Pixels, Render, RenderImage, ScrollWheelEvent, SharedString, StatefulInteractiveElement,
     Styled, Task, Window, canvas, div, prelude::*, px, svg,
 };
-use hydra_core::api::Options;
+use hydra_core::api::{ApiError, HydraApi, Options};
+use hydra_core::local_profile;
 use hydra_core::profile::{self, Platform, Relation, Sort, Tab};
 use serde_json::Value;
 
@@ -90,6 +92,46 @@ pub(super) fn game_details_path(game: &Value) -> String {
 
 pub(super) type BoundsCell = Rc<std::cell::Cell<Option<Bounds<Pixels>>>>;
 
+type LibraryPage = Result<(Vec<Value>, Vec<Value>), ApiError>;
+
+fn library_page(
+    api: &HydraApi,
+    user_id: &str,
+    skip: usize,
+    platform: Platform,
+    sort: Sort,
+    local: bool,
+) -> LibraryPage {
+    let by_achievements = local && sort == Sort::AchievementCount;
+    let server_sort = if by_achievements {
+        Sort::Playtime
+    } else {
+        sort
+    };
+    let (mut library, mut pinned) =
+        profile::fetch_library_page(api, user_id, skip, platform, Some(server_sort))?;
+    if by_achievements {
+        let mut full = library.len() == profile::LIBRARY_PAGE_SIZE;
+        while full {
+            let skip = library.len();
+            let (next, _) =
+                profile::fetch_library_page(api, user_id, skip, platform, Some(server_sort))?;
+            full = next.len() == profile::LIBRARY_PAGE_SIZE;
+            library.extend(next);
+        }
+    }
+    if local {
+        let db = app::db();
+        local_profile::apply_counts(&db, &mut library);
+        local_profile::apply_counts(&db, &mut pinned);
+    }
+    if by_achievements {
+        local_profile::sort_by_achievements(&mut library);
+        local_profile::sort_by_achievements(&mut pinned);
+    }
+    Ok((library, pinned))
+}
+
 pub struct ProfilePage {
     /// The signed-in user's own profile kept loaded while another route
     /// shows (left, or loaded ahead): the next visit paints it at once and
@@ -140,6 +182,7 @@ pub struct ProfilePage {
     hero_colors: ([u8; 4], [u8; 4]),
     banner: Option<crate::anim_image::Picture>,
     local_banner: Option<String>,
+    avatar_source: Option<String>,
     images: HashMap<String, Option<Arc<RenderImage>>>,
     covers: library::Covers,
     card_tweens: HashMap<String, Tween>,
@@ -249,6 +292,7 @@ impl ProfilePage {
             hero_colors: (profile::DEFAULT_BACKGROUND, profile::DEFAULT_BACKGROUND),
             banner: None,
             local_banner: None,
+            avatar_source: None,
             images: HashMap::new(),
             covers: library::Covers::default(),
             card_tweens: HashMap::new(),
@@ -292,6 +336,12 @@ impl ProfilePage {
         self.profile
             .as_ref()
             .is_some_and(|p| flag(p, "hasActiveSubscription"))
+    }
+
+    pub(super) fn local_extras(&self) -> bool {
+        Self::signed_in_user_id().as_deref() == Some(self.user_id.as_str())
+            && !self.subscribed()
+            && !crate::services::library_sync::has_active_subscription()
     }
 
     /// The /profile/:userId route (tab, edit, screenshot, souvenir params).
@@ -525,7 +575,11 @@ impl ProfilePage {
         match self.tab {
             Tab::Screenshots if !crate::screenshot_ui::enabled() => Tab::Library,
             Tab::Missions if !self.can_show_missions() => Tab::Library,
-            Tab::Souvenirs if self.profile.is_some() && !self.subscribed() => Tab::Library,
+            Tab::Souvenirs
+                if self.profile.is_some() && !self.subscribed() && !self.local_extras() =>
+            {
+                Tab::Library
+            }
             tab => tab,
         }
     }
@@ -619,24 +673,40 @@ impl ProfilePage {
         self.load_profile(false, cx);
     }
 
-    fn on_profile(&mut self, profile: Value, first: bool, cx: &mut Context<Self>) {
+    fn on_profile(&mut self, mut profile: Value, first: bool, cx: &mut Context<Self>) {
         // the souvenir upload queue, for the signed-in user's own profile
         let me = app::user_details()
             .and_then(|u| u.get("id").and_then(Value::as_str).map(str::to_string))
             .is_some_and(|id| id == text(&profile, "id"));
         crate::souvenir_sync::refresh(me);
-        let avatar_url = opt_text(&profile, "profileImageUrl").map(str::to_string);
+        let mut avatar_url = opt_text(&profile, "profileImageUrl").map(str::to_string);
+        let local = me
+            && !flag(&profile, "hasActiveSubscription")
+            && !crate::services::library_sync::has_active_subscription();
+        if local {
+            let folder = local_profile::folder();
+            if let (Some(banner), Some(row)) =
+                (local_profile::banner(&folder), profile.as_object_mut())
+            {
+                let banner = banner.to_string_lossy().into_owned();
+                row.insert("backgroundImageUrl".into(), banner.into());
+            }
+            if let Some(animated) = avatar_url
+                .as_deref()
+                .and_then(|url| local_profile::avatar(&folder, url))
+            {
+                avatar_url = Some(animated.to_string_lossy().into_owned());
+            }
+            self.refresh_souvenirs(cx);
+        }
         let banner_url = opt_text(&profile, "backgroundImageUrl").map(str::to_string);
-        let previous_avatar = self
-            .profile
-            .as_ref()
-            .and_then(|p| opt_text(p, "profileImageUrl").map(str::to_string));
-        let has_subscription = flag(&profile, "hasActiveSubscription");
+        let has_subscription = flag(&profile, "hasActiveSubscription") || local;
         // the prefetch used the stored sort, which
         // may need Hydra Cloud the profile doesn't have.
         let correct_sort = self.requested_sort != Some(self.sort.effective(has_subscription));
         self.profile = Some(profile);
-        if first || avatar_url != previous_avatar {
+        if first || avatar_url != self.avatar_source {
+            self.avatar_source = avatar_url.clone();
             self.load_avatar(avatar_url, cx);
         }
         let banner_current =
@@ -690,7 +760,9 @@ impl ProfilePage {
 
     pub(super) fn effective_sort(&self) -> Sort {
         match &self.profile {
-            Some(p) => self.sort.effective(flag(p, "hasActiveSubscription")),
+            Some(p) => self
+                .sort
+                .effective(flag(p, "hasActiveSubscription") || self.local_extras()),
             // the prefetch: the stored sort as is
             None => self.sort,
         }
@@ -711,10 +783,11 @@ impl ProfilePage {
             self.platform,
             self.library_request,
         );
+        let local = self.local_extras();
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
             "profile-library",
-            move || profile::fetch_library_page(&api, &user_id, 0, platform, Some(sort)),
+            move || library_page(&api, &user_id, 0, platform, sort, local),
             move |result, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     if page.library_request != request {
@@ -723,7 +796,8 @@ impl ProfilePage {
                     page.loaded_sort = Some(sort);
                     match result {
                         Ok((library, pinned)) => {
-                            page.has_more = library.len() == profile::LIBRARY_PAGE_SIZE;
+                            page.has_more = library.len() == profile::LIBRARY_PAGE_SIZE
+                                && !(local && sort == Sort::AchievementCount);
                             page.library = library;
                             page.pinned = pinned;
                         }
@@ -761,17 +835,13 @@ impl ProfilePage {
             self.platform,
             self.library_request,
         );
+        let local = self.local_extras();
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
             "profile-library-more",
             move || {
-                profile::fetch_library_page(
-                    &api,
-                    &user_id,
-                    next * profile::LIBRARY_PAGE_SIZE,
-                    platform,
-                    Some(sort),
-                )
+                let skip = next * profile::LIBRARY_PAGE_SIZE;
+                library_page(&api, &user_id, skip, platform, sort, local)
             },
             move |result, cx| {
                 let _ = weak.update(cx, |page, cx| {
@@ -1029,7 +1099,13 @@ impl ProfilePage {
                 self.reviews_total,
             ),
         ];
-        if self.subscribed() {
+        let local = self.local_extras();
+        if self.subscribed() || local {
+            let souvenirs = if local {
+                self.souvenirs.total as _
+            } else {
+                souvenirs
+            };
             tabs.push((Tab::Souvenirs, tr("user_profile.souvenirs"), souvenirs));
         }
         if crate::screenshot_ui::enabled() {

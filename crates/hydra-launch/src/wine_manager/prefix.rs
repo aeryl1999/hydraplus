@@ -1,7 +1,9 @@
 use super::backup;
+use hydra_core::files::{beside, copy_tree, flush, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub struct Target<'a> {
     pub prefix: &'a Path,
@@ -13,6 +15,7 @@ pub struct Target<'a> {
 type Create<'a> = &'a mut dyn FnMut(&Path) -> Result<(), String>;
 
 const ASIDE: &str = ".hydraplus-old";
+const TRASH: &str = ".hydraplus-trash";
 const PARTIAL: &str = ".hydraplus-partial";
 const PREFIX_ENTRIES: [&str; 11] = [
     "drive_c",
@@ -87,27 +90,57 @@ struct State {
     pending: BTreeMap<PathBuf, PathBuf>,
 }
 
+static STATE: Mutex<()> = Mutex::new(());
+
 fn load(state: &Path) -> Result<State, String> {
-    match std::fs::read(state) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
-        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-        Err(failed) => Err(error("wine manager state")(failed)),
-    }
+    let bytes = match std::fs::read(state) {
+        Ok(bytes) => bytes,
+        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(State::default());
+        }
+        Err(failed) => return Err(error("wine manager state")(failed)),
+    };
+    serde_json::from_slice(&bytes).or_else(|damaged| {
+        log::error!(target: "wine-manager", "{} is damaged: {damaged}", state.display());
+        std::fs::rename(state, beside(state, ".damaged")).map_err(error("wine manager state"))?;
+        Ok(State::default())
+    })
 }
 
-fn save(state: &Path, value: &State) -> Result<(), String> {
-    let context = error("wine manager state");
-    if let Some(parent) = state.parent() {
-        std::fs::create_dir_all(parent).map_err(&context)?;
-    }
-    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    let partial = state.with_extension("json.partial");
-    std::fs::write(&partial, bytes).map_err(&context)?;
-    std::fs::rename(&partial, state).map_err(&context)
+fn update(
+    state: &Path,
+    change: impl FnOnce(&mut BTreeMap<PathBuf, PathBuf>),
+) -> Result<(), String> {
+    let _lock = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut value = load(state)?;
+    change(&mut value.pending);
+    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+    write_atomic(state, &bytes).map_err(error("wine manager state"))
 }
 
 pub fn pending(state: &Path) -> BTreeMap<PathBuf, PathBuf> {
-    load(state).map(|state| state.pending).unwrap_or_default()
+    waiting(state).unwrap_or_default()
+}
+
+fn waiting(state: &Path) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+    let _lock = STATE.lock().unwrap_or_else(|error| error.into_inner());
+    load(state).map(|state| state.pending)
+}
+
+fn discard(folder: &Path, prefix: &Path) -> std::io::Result<()> {
+    let mut number = 0;
+    let trash = loop {
+        let trash = beside(prefix, &format!("{TRASH}{number}"));
+        if trash.symlink_metadata().is_err() || std::fs::remove_dir_all(&trash).is_ok() {
+            break trash;
+        }
+        number += 1;
+    };
+    std::fs::rename(folder, &trash)?;
+    if let Err(error) = std::fs::remove_dir_all(&trash) {
+        log::warn!(target: "wine-manager", "{} is left over: {error}", trash.display());
+    }
+    Ok(())
 }
 
 fn back_up(target: &Target) -> Result<PathBuf, String> {
@@ -116,15 +149,9 @@ fn back_up(target: &Target) -> Result<PathBuf, String> {
         .ok_or_else(|| "there was nothing to back up".to_string())
 }
 
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
 pub fn recreate(target: &Target, create: Create) -> Result<(), String> {
     let prefix: PathBuf = target.prefix.components().collect();
-    let aside = sibling(&prefix, ASIDE);
+    let aside = beside(&prefix, ASIDE);
     if aside.symlink_metadata().is_ok() {
         return Err(format!(
             "{} is left from an earlier attempt; move it away first",
@@ -143,15 +170,27 @@ pub fn recreate(target: &Target, create: Create) -> Result<(), String> {
         })?;
         return Err(failed);
     }
-    std::fs::remove_dir_all(&aside).map_err(error("removing the old prefix"))
+    if let Err(error) = discard(&aside, &prefix) {
+        log::warn!(target: "wine-manager", "{} is left over: {error}", aside.display());
+    }
+    Ok(())
 }
 
 pub fn delete(target: &Target, state: &Path) -> Result<(), String> {
-    let mut value = load(state)?;
     let archive = back_up(target)?;
-    value.pending.insert(target.prefix.to_path_buf(), archive);
-    save(state, &value)?;
-    std::fs::remove_dir_all(target.prefix).map_err(error("deleting the prefix"))
+    let prefix = target.prefix.to_path_buf();
+    update(state, |pending| {
+        pending.insert(prefix, archive);
+    })?;
+    discard(target.prefix, target.prefix).map_err(|failed| {
+        let undone = update(state, |pending| {
+            pending.remove(target.prefix);
+        });
+        if let Err(error) = undone {
+            log::error!(target: "wine-manager", "{error}");
+        }
+        error("deleting the prefix")(failed)
+    })
 }
 
 pub fn move_to(target: &Target, to: &Path) -> Result<(), String> {
@@ -174,74 +213,55 @@ pub fn move_to(target: &Target, to: &Path) -> Result<(), String> {
         Err(crossed) if crossed.kind() == std::io::ErrorKind::CrossesDevices => {}
         moved => return moved.map_err(error("moving")),
     }
-    let partial = sibling(to, PARTIAL);
+    carry_over(from, to)
+}
+
+fn carry_over(from: &Path, to: &Path) -> Result<(), String> {
+    let partial = beside(to, PARTIAL);
     let _ = std::fs::remove_dir_all(&partial);
     let copied = copy_tree(from, &partial)
         .and_then(|()| flush(&partial))
-        .and_then(|()| std::fs::rename(&partial, to).map_err(error("moving")));
+        .and_then(|()| std::fs::rename(&partial, to));
     if let Err(failed) = copied {
         let _ = std::fs::remove_dir_all(&partial);
-        return Err(failed);
+        return Err(error("moving")(failed));
     }
-    std::fs::remove_dir_all(from).map_err(error("removing the old prefix"))
-}
-
-fn flush(path: &Path) -> Result<(), String> {
-    use std::os::fd::AsRawFd;
-    let folder = std::fs::File::open(path).map_err(error("moving"))?;
-    if unsafe { libc::syncfs(folder.as_raw_fd()) } != 0 {
-        return Err(error("moving")(std::io::Error::last_os_error()));
+    if let Err(error) = discard(from, from) {
+        log::warn!(target: "wine-manager", "{} is left over: {error}", from.display());
     }
     Ok(())
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    let context = error("copying the prefix");
-    std::fs::create_dir(to).map_err(&context)?;
-    for entry in std::fs::read_dir(from).map_err(&context)? {
-        let entry = entry.map_err(&context)?;
-        let kind = entry.file_type().map_err(&context)?;
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else if kind.is_symlink() {
-            let link = std::fs::read_link(entry.path()).map_err(&context)?;
-            std::os::unix::fs::symlink(link, target).map_err(&context)?;
-        } else if kind.is_file() {
-            let copied = std::fs::copy(entry.path(), target).map_err(&context)?;
-            if copied != entry.metadata().map_err(&context)?.len() {
-                return Err(format!(
-                    "{} changed while it was copied",
-                    entry.path().display()
-                ));
-            }
-        }
-    }
-    let mode = std::fs::metadata(from).map_err(&context)?.permissions();
-    std::fs::set_permissions(to, mode).map_err(&context)
+pub fn missing_backup(prefix: &Path, state: &Path) -> Option<PathBuf> {
+    pending(state)
+        .remove(prefix)
+        .filter(|archive| !archive.is_file())
+}
+
+pub fn start_fresh(prefix: &Path, state: &Path) -> Result<(), String> {
+    update(state, |pending| {
+        pending.remove(prefix);
+    })
 }
 
 pub fn restore_pending(prefix: &Path, state: &Path, create: Create) -> Result<bool, String> {
-    let mut value = load(state)?;
-    let Some(archive) = value.pending.get(prefix).cloned() else {
+    let Some(archive) = waiting(state)?.remove(prefix) else {
         return Ok(false);
     };
-    let found = archive.is_file();
-    if found {
-        if backup::drive_root(prefix).is_none() {
-            create(prefix)?;
-        }
-        backup::restore(&archive, prefix)?;
+    if !archive.is_file() {
+        return Err(format!("{} is missing", archive.display()));
     }
-    value.pending.remove(prefix);
-    save(state, &value)?;
-    Ok(found)
+    if backup::drive_root(prefix).is_none() {
+        create(prefix)?;
+    }
+    backup::restore(&archive, prefix)?;
+    start_fresh(prefix, state)?;
+    Ok(true)
 }
 
 pub fn forget(prefix: &Path, backups: &Path, state: &Path) -> Result<(), String> {
-    let mut value = load(state)?;
-    if value.pending.remove(prefix).is_some() {
-        save(state, &value)?;
+    if waiting(state)?.contains_key(prefix) {
+        start_fresh(prefix, state)?;
     }
     for backup in backup::list(backups) {
         std::fs::remove_file(backup.path).map_err(error("deleting the backup"))?;
@@ -448,14 +468,209 @@ mod tests {
         );
     }
 
+    fn lock_down(prefix: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = prefix.join("drive_c/windows");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        locked
+    }
+
+    fn unlock_all(root: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ =
+                    std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o700));
+                unlock_all(&entry.path());
+            }
+        }
+    }
+
     #[test]
-    fn a_copy_to_another_drive_keeps_links_and_contents() {
+    fn a_recreate_succeeds_when_only_the_cleanup_fails() {
         let scratch = Scratch::new();
         let prefix = scratch.prefix();
-        std::os::unix::fs::symlink(".", prefix.join("pfx")).unwrap();
-        let to = scratch.0.join("copy");
-        copy_tree(&prefix, &to).unwrap();
-        assert_eq!(scratch.read(&format!("copy/{USER}/save")), "level 7");
-        assert_eq!(std::fs::read_link(to.join("pfx")).unwrap(), Path::new("."));
+        lock_down(&prefix);
+        let first = recreate(&target!(scratch, prefix), &mut fresh_prefix);
+        let second = recreate(&target!(scratch, prefix), &mut fresh_prefix);
+        unlock_all(&scratch.0);
+        assert_eq!((first, second), (Ok(()), Ok(())));
+        assert_eq!(scratch.read(&format!("prefix/{USER}/save")), "level 7");
+    }
+
+    #[test]
+    fn a_move_to_another_drive_succeeds_when_only_the_cleanup_fails() {
+        let scratch = Scratch::new();
+        let prefix = scratch.prefix();
+        lock_down(&prefix);
+        let moved = carry_over(&prefix, &scratch.0.join("moved"));
+        unlock_all(&scratch.0);
+        assert_eq!(moved, Ok(()));
+        assert!(!prefix.exists());
+        assert_eq!(scratch.read(&format!("moved/{USER}/save")), "level 7");
+    }
+
+    #[test]
+    fn a_delete_never_leaves_half_a_prefix() {
+        let scratch = Scratch::new();
+        let prefix = scratch.prefix();
+        let state = scratch.0.join("state.json");
+        lock_down(&prefix);
+        let deleted = delete(&target!(scratch, prefix), &state);
+        unlock_all(&scratch.0);
+        assert_eq!(deleted, Ok(()));
+        assert!(!prefix.exists());
+        assert_eq!(pending(&state).len(), 1);
+    }
+
+    #[test]
+    fn a_delete_that_cannot_start_leaves_nothing_to_restore() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new();
+        let made = scratch.prefix();
+        let parent = scratch.0.join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let prefix = parent.join("prefix");
+        std::fs::rename(&made, &prefix).unwrap();
+        let state = scratch.0.join("state.json");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let deleted = delete(&target!(scratch, prefix), &state);
+        unlock_all(&scratch.0);
+        assert!(deleted.is_err());
+        assert!(prefix.join("drive_c/windows/installed.dll").exists());
+        assert!(pending(&state).is_empty());
+    }
+
+    #[test]
+    fn a_restore_during_a_delete_stays_restored() {
+        let scratch = Scratch::new();
+        let prefix = scratch.prefix();
+        let state = scratch.0.join("state.json");
+        delete(&target!(scratch, prefix), &state).unwrap();
+        let other = scratch.0.join("other");
+        let mut create = |prefix: &Path| {
+            update(&state, |pending| {
+                pending.insert(other.clone(), "other.tar.zst".into());
+            })?;
+            fresh_prefix(prefix)
+        };
+        assert_eq!(restore_pending(&prefix, &state, &mut create), Ok(true));
+        assert_eq!(pending(&state).into_keys().collect::<Vec<_>>(), [other]);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_damaged_state_never_stops_a_launch(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64)) {
+            let scratch = Scratch::new();
+            let state = scratch.0.join("state.json");
+            std::fs::write(&state, &bytes).unwrap();
+            let found = restore_pending(&scratch.0.join("prefix"), &state, &mut fresh_prefix);
+            proptest::prop_assert_eq!(found, Ok(false));
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+        #[test]
+        fn files_that_cannot_be_removed_never_stop_an_action(
+            folders in proptest::collection::btree_map("[a-z]{1,4}(/[a-z]{1,4}){0,2}", proptest::bool::ANY, 1..6),
+            action in 0usize..3,
+            times in 1usize..4,
+        ) {
+            use std::os::unix::fs::PermissionsExt;
+            let scratch = Scratch::new();
+            let state = scratch.0.join("state.json");
+            let moved = scratch.0.join("moved");
+            let mut outcomes = Vec::new();
+            for _ in 0..times {
+                let prefix = scratch.prefix();
+                for folder in folders.keys() {
+                    scratch.write(&format!("prefix/drive_c/windows/{folder}/file.dll"), "x");
+                }
+                for (folder, locked) in &folders {
+                    let mode = if *locked { 0o500 } else { 0o700 };
+                    let path = prefix.join("drive_c/windows").join(folder);
+                    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+                }
+                let target = target!(scratch, prefix);
+                outcomes.push(match action {
+                    0 => recreate(&target, &mut fresh_prefix),
+                    1 => carry_over(&prefix, &moved),
+                    _ => delete(&target, &state),
+                });
+                outcomes.push(match action {
+                    0 if prefix.join("new-marker.reg").exists() => Ok(()),
+                    1 | 2 if !prefix.exists() => Ok(()),
+                    _ => Err("the old prefix is still there".into()),
+                });
+                if action == 2 {
+                    outcomes.push(restore_pending(&prefix, &state, &mut fresh_prefix).map(|_| ()));
+                }
+                let kept = if action == 1 { "moved" } else { "prefix" };
+                if scratch.read(&format!("{kept}/{USER}/save")) != "level 7" {
+                    outcomes.push(Err("the save is lost".into()));
+                }
+                for used in [&prefix, &moved] {
+                    unlock_all(used);
+                    let _ = std::fs::remove_dir_all(used);
+                }
+            }
+            unlock_all(&scratch.0);
+            proptest::prop_assert_eq!(outcomes.into_iter().collect::<Result<Vec<_>, _>>().err(), None);
+        }
+    }
+
+    #[test]
+    fn a_missing_backup_is_reported_and_restored_once_it_is_back() {
+        let scratch = Scratch::new();
+        let prefix = scratch.prefix();
+        let state = scratch.0.join("state.json");
+        delete(&target!(scratch, prefix), &state).unwrap();
+        assert_eq!(missing_backup(&prefix, &state), None);
+        let (backups, away) = (scratch.0.join("backups"), scratch.0.join("unplugged"));
+        std::fs::rename(&backups, &away).unwrap();
+        let archive = missing_backup(&prefix, &state).unwrap();
+        assert!(restore_pending(&prefix, &state, &mut fresh_prefix).is_err());
+        assert!(!prefix.exists());
+        assert_eq!(missing_backup(&prefix, &state), Some(archive));
+        std::fs::rename(&away, &backups).unwrap();
+        assert_eq!(missing_backup(&prefix, &state), None);
+        assert_eq!(
+            restore_pending(&prefix, &state, &mut fresh_prefix),
+            Ok(true)
+        );
+        assert_eq!(scratch.read(&format!("prefix/{USER}/save")), "level 7");
+    }
+
+    #[test]
+    fn starting_fresh_forgets_the_restore_and_keeps_the_backup() {
+        let scratch = Scratch::new();
+        let prefix = scratch.prefix();
+        let state = scratch.0.join("state.json");
+        delete(&target!(scratch, prefix), &state).unwrap();
+        start_fresh(&prefix, &state).unwrap();
+        assert_eq!(
+            restore_pending(&prefix, &state, &mut fresh_prefix),
+            Ok(false)
+        );
+        assert_eq!(backup::list(&scratch.0.join("backups")).len(), 1);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_missing_backup_is_never_forgotten(launches in 1usize..5, other in "[a-z]{1,8}") {
+            let scratch = Scratch::new();
+            let state = scratch.0.join("state.json");
+            let prefix = scratch.0.join("prefix");
+            let archive = scratch.0.join(format!("{other}/1.tar.zst"));
+            update(&state, |pending| {
+                pending.insert(prefix.clone(), archive.clone());
+            })
+            .unwrap();
+            for _ in 0..launches {
+                let _ = restore_pending(&prefix, &state, &mut fresh_prefix);
+            }
+            proptest::prop_assert_eq!(missing_backup(&prefix, &state), Some(archive));
+        }
     }
 }

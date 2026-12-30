@@ -462,7 +462,7 @@ fn prepare_souvenir_share(service: &Service, game_key: &str) {
             .is_some_and(|id| !id.is_empty())
     });
     if remote {
-        wayland::prepare(game_key, wayland::Reason::Souvenir);
+        wayland::prepare_at_launch(game_key, wayland::Reason::Souvenir);
     }
 }
 

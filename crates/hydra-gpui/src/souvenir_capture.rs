@@ -121,10 +121,10 @@ pub fn capture(request: SouvenirRequest, current: &dyn Fn() -> bool) -> bool {
         return false;
     };
     let prefs = service.preferences();
-    if !souvenirs_enabled(&prefs) || !hydra_core::subscription::has_active_subscription(&service.db)
-    {
+    if !souvenirs_enabled(&prefs) {
         return false;
     }
+    let subscribed = hydra_core::subscription::has_active_subscription(&service.db);
     let client_id = uuid::Uuid::new_v4().to_string();
     let captured_at = now_ms();
     // the owner: the stored user's id
@@ -188,6 +188,24 @@ pub fn capture(request: SouvenirRequest, current: &dyn Fn() -> bool) -> bool {
                     "Failed to capture grouped achievement souvenir {} {names:?}: achievement-sync-context-changed",
                     request.object_id
                 );
+                return false;
+            }
+            if !subscribed {
+                let souvenir = hydra_core::local_profile::Souvenir {
+                    game: request.game_key.clone(),
+                    title: request.title.clone(),
+                    achievements: std::iter::once(request.display_name.clone())
+                        .chain(request.achievements.iter().skip(1).filter_map(|a| {
+                            a.get("name").and_then(Value::as_str).map(str::to_string)
+                        }))
+                        .collect(),
+                    path,
+                    captured_at,
+                };
+                if let Err(error) = hydra_core::local_profile::add_souvenir(&service.db, &souvenir)
+                {
+                    log::error!(target: "achievements", "Failed to keep souvenir: {error}");
+                }
                 return false;
             }
             let pending = pending_record(

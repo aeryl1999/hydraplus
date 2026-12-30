@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::panel;
-use super::reload::Reload;
+use super::reload::Watched;
 use crate::Args;
 use crate::anim_image::Picture;
 use crate::app::tr;
@@ -82,7 +82,7 @@ pub struct SavesPage {
     /// The Library page over the games with snapshots.
     grid: Entity<LibraryPage>,
     open: Option<Open>,
-    reload: Reload,
+    watched: Watched,
     /// The open game's banner art, loaded as the game page loads it.
     images: PageImages,
     /// The open game's list changed: the hero's numbers follow.
@@ -211,7 +211,7 @@ impl SavesPage {
         let mut page = SavesPage {
             grid,
             open: None,
-            reload: Reload::default(),
+            watched: Watched::default(),
             images: PageImages::new(loader, images_tx),
             _list: None,
         };
@@ -225,7 +225,7 @@ impl SavesPage {
         self.grid.update(cx, |grid, cx| {
             grid.set_library(groups.to_vec(), groups.len(), cx)
         });
-        self.reload.expire();
+        self.watched.reload.expire();
     }
 
     /// `/saves`, or `/saves/:shop/:objectId?title=` for one game.
@@ -258,7 +258,7 @@ impl SavesPage {
             .and_then(|open| panel::page_panel(&open.id, cx))
             .map(|list| cx.observe(&list, |_, _, cx| cx.notify()));
         // back on the grid: what was done on the game's page shows
-        self.reload.expire();
+        self.watched.reload.expire();
         self.grid.update(cx, |grid, _| grid.follow_stored());
         cx.notify();
     }
@@ -440,13 +440,13 @@ impl SavesPage {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        if !self.reload.start() {
+        if !self.watched.reload.start() {
             return;
         }
         let weak = cx.entity().downgrade();
         ui_thread::spawn("saves-page", read, move |data, cx| {
             let _ = weak.update(cx, |s, cx| {
-                let fresh = s.reload.finish(Instant::now());
+                let fresh = s.watched.reload.finish(Instant::now());
                 s.grid.update(cx, |grid, cx| grid.set_saves(data, cx));
                 if !fresh {
                     s.load(cx);
@@ -463,7 +463,7 @@ impl Render for SavesPage {
             self.images.drop_evicted(window);
             return game;
         }
-        if self.reload.due(Instant::now()) {
+        if self.watched.due(Instant::now(), panel::changes()) {
             self.load(cx);
         }
         // without a box of its own the nested page gets no size: all blank

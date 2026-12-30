@@ -159,18 +159,65 @@ fn library_games(prefs: &Map<String, Value>) -> Vec<Game> {
         .unwrap_or_default();
     records
         .iter()
-        .filter_map(|(key, record)| {
-            let mut game = library::game_of(key, record, Some(prefs))?;
-            let managed = (record.get("shop").and_then(Value::as_str) == Some("epic"))
-                .then(|| record.get("objectId").and_then(Value::as_str))
-                .flatten()
-                .and_then(|id| epic_linux::game_compatibility("epic", id));
-            if let Some(managed) = managed {
-                game.prefix = PathBuf::from(managed.wine_prefix_path);
-            }
-            Some(game)
-        })
+        .filter_map(|(key, record)| library_game(key, record, prefs))
         .collect()
+}
+
+fn library_game(
+    key: &str,
+    record: &Map<String, Value>,
+    prefs: &Map<String, Value>,
+) -> Option<Game> {
+    let mut game = library::game_of(key, record, Some(prefs))?;
+    let managed = (record.get("shop").and_then(Value::as_str) == Some("epic"))
+        .then(|| record.get("objectId").and_then(Value::as_str))
+        .flatten()
+        .and_then(|id| epic_linux::game_compatibility("epic", id));
+    if let Some(managed) = managed {
+        game.prefix = PathBuf::from(managed.wine_prefix_path);
+    }
+    Some(game)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissingBackup {
+    pub prefix: PathBuf,
+    pub archive: PathBuf,
+}
+
+impl MissingBackup {
+    pub fn is_back(&self) -> bool {
+        self.archive.is_file()
+    }
+
+    pub fn start_fresh(&self) -> Result<(), String> {
+        let state = launch::state_path().ok_or("there is no app folder")?;
+        prefix::start_fresh(&self.prefix, &state)
+    }
+}
+
+pub fn hold_for_backup(shop: &str, object_id: &str) -> bool {
+    let Some(state) = launch::state_path().filter(|state| !prefix::pending(state).is_empty())
+    else {
+        return false;
+    };
+    let key = keys::game(shop, object_id);
+    let record: Option<Map<String, Value>> = app::db().get_in(keys::GAMES, &key);
+    let Some(game) = record.and_then(|record| library_game(&key, &record, &preferences())) else {
+        return false;
+    };
+    let Some(archive) = prefix::missing_backup(&game.prefix, &state) else {
+        return false;
+    };
+    let missing = MissingBackup {
+        prefix: game.prefix,
+        archive,
+    };
+    let id = GameId::new(shop, object_id);
+    ui_thread::invoke(move |cx| {
+        crate::saves::ask(id, game.title, crate::saves::Held::backup(missing), cx)
+    });
+    true
 }
 
 fn save_store() -> Option<Store> {

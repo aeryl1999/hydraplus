@@ -83,10 +83,9 @@ pub fn capture_raw_game_image(target: &CaptureTarget) -> Result<Frame, CaptureEr
         // the game's window share
         #[cfg(target_os = "linux")]
         if super::wayland::is_capture_backend()
-            && let Some(game_key) = target
-                .game_key
-                .as_deref()
-                .filter(|key| super::wayland::has_session(key))
+            && let Some(game_key) = target.game_key.as_deref().filter(|key| {
+                super::wayland::has_session(key) || super::wayland::is_remembered(key)
+            })
         {
             return super::wayland::capture_frame(game_key);
         }

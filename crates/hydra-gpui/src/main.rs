@@ -202,6 +202,8 @@ fn main() {
         services::steam_page_helper::run_if_requested();
         services::hoster_browser::run_if_requested();
     }
+    #[cfg(target_os = "linux")]
+    services::updates::hand_over();
     services::mem_stats::tune_allocator();
     services::mem_stats::enable_counting();
     let started = Instant::now();
@@ -415,6 +417,7 @@ fn main() {
             cx.bind_keys(components::feedback_modal::key_bindings());
             cx.bind_keys(retroachievements_window::key_bindings());
             cx.bind_keys(pages::settings::replacement::key_bindings());
+            cx.bind_keys(pages::settings::about::key_bindings());
             // Tab / Shift+Tab walk the tab stops
             cx.bind_keys(components::focus::key_bindings());
             // the pointer stays visible while typing (GPUI hides it by
@@ -563,6 +566,7 @@ fn main() {
                 // the Steam library watch (installs and uninstalls Steam makes)
                 services::steam_install_watch::watch_libraries();
                 services::steam_import::startup();
+                services::updates::started();
                 // the screenshots (the hotkey, captures, uploads)
                 screenshots::init();
                 game_overlay::start(cx);

@@ -35,6 +35,7 @@ pub(super) struct Souvenirs {
     pub has_reached_limit: bool,
     pub hidden_reason: Option<String>,
     pub loading: bool,
+    pub local: bool,
     pub request: u64,
     pub sort: &'static str,
     pub grouping: &'static str,
@@ -96,7 +97,7 @@ pub(crate) fn warn(item: &Value) -> bool {
 
 /// The `enableAchievementSouvenirs` preference; unset, on everywhere but
 /// Linux.
-fn enabled() -> bool {
+pub(super) fn enabled() -> bool {
     match crate::services::prefs::get()
         .get("enableAchievementSouvenirs")
         .and_then(Value::as_bool)
@@ -177,6 +178,14 @@ impl ProfilePage {
             s.request += 1;
         }
         s.loading = true;
+        let local = self.local_extras();
+        self.souvenirs.local = local;
+        if local {
+            self.load_local_souvenirs(cx);
+            cx.notify();
+            return;
+        }
+        let s = &self.souvenirs;
         let (api, user_id, sort, request) = (app::api(), self.user_id.clone(), s.sort, s.request);
         let language = app::i18n()
             .language()
@@ -268,7 +277,7 @@ impl ProfilePage {
         self.open_requested_souvenir(cx);
     }
 
-    fn open_requested_souvenir(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_requested_souvenir(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.souvenirs.requested.clone() else {
             return;
         };
@@ -622,68 +631,70 @@ impl ProfilePage {
                             tr("user_profile.private_souvenir"),
                         ))
                     })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("souvenir-like-{id}")))
-                            // a <button>, disabled while liking
-                            .when(!liking, focus::keyboard_button)
-                            .group(like_group.clone())
-                            .map(|d| crate::components::grow::scaled(d, like_scale))
-                            .h(px(24.))
-                            .px(px(9.))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(white(0.15))
-                            .bg(black(0.4))
-                            .shadow(vec![
-                                BoxShadow::new(px(0.), px(2.), black(0.2)).blur_radius(px(4.)),
-                            ])
-                            .transitions(|t| t.bg(millis(200).with_easing(ease)))
-                            .when(!liking, |d| {
-                                d.hover(|s| s.bg(black(0.6)).text_color(hex(theme::MUTED)))
-                                    .cursor_pointer()
-                            })
-                            .text_size(px(theme::BUTTON_SIZE))
-                            .text_color(fg)
-                            // the picture under it opens the souvenir: a like
-                            // only likes
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                cx.stop_propagation();
-                                page.like_souvenir(like_id.clone(), cx)
-                            }))
-                            // after the press that stops propagation (bubble runs newest first)
-                            .map(|d| crate::components::grow::track(d, &like_grow))
-                            .map(|d| {
-                                if can_like {
-                                    d
-                                } else {
-                                    crate::components::tooltip::attach(
-                                        d,
-                                        format!("souvenir-like-{id}"),
-                                        tr("user_profile.sign_in_to_like_souvenir"),
-                                        crate::components::tooltip::Place::Top,
-                                    )
-                                }
-                            })
-                            .child(
-                                svg()
-                                    .path(icon(if liked { "heart-fill" } else { "heart" }))
-                                    .size(px(14.))
-                                    .text_color(fg)
-                                    .when(!liking, |s| {
-                                        s.group_hover(like_group.clone(), |st| {
-                                            st.text_color(hex(theme::MUTED))
-                                        })
-                                    }),
-                            )
-                            .child(count),
-                    ),
+                    .when(!self.souvenirs.local, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("souvenir-like-{id}")))
+                                // a <button>, disabled while liking
+                                .when(!liking, focus::keyboard_button)
+                                .group(like_group.clone())
+                                .map(|d| crate::components::grow::scaled(d, like_scale))
+                                .h(px(24.))
+                                .px(px(9.))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(white(0.15))
+                                .bg(black(0.4))
+                                .shadow(vec![
+                                    BoxShadow::new(px(0.), px(2.), black(0.2)).blur_radius(px(4.)),
+                                ])
+                                .transitions(|t| t.bg(millis(200).with_easing(ease)))
+                                .when(!liking, |d| {
+                                    d.hover(|s| s.bg(black(0.6)).text_color(hex(theme::MUTED)))
+                                        .cursor_pointer()
+                                })
+                                .text_size(px(theme::BUTTON_SIZE))
+                                .text_color(fg)
+                                // the picture under it opens the souvenir: a like
+                                // only likes
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    cx.stop_propagation();
+                                    page.like_souvenir(like_id.clone(), cx)
+                                }))
+                                // after the press that stops propagation (bubble runs newest first)
+                                .map(|d| crate::components::grow::track(d, &like_grow))
+                                .map(|d| {
+                                    if can_like {
+                                        d
+                                    } else {
+                                        crate::components::tooltip::attach(
+                                            d,
+                                            format!("souvenir-like-{id}"),
+                                            tr("user_profile.sign_in_to_like_souvenir"),
+                                            crate::components::tooltip::Place::Top,
+                                        )
+                                    }
+                                })
+                                .child(
+                                    svg()
+                                        .path(icon(if liked { "heart-fill" } else { "heart" }))
+                                        .size(px(14.))
+                                        .text_color(fg)
+                                        .when(!liking, |s| {
+                                            s.group_hover(like_group.clone(), |st| {
+                                                st.text_color(hex(theme::MUTED))
+                                            })
+                                        }),
+                                )
+                                .child(count),
+                        )
+                    }),
             )
             .child(
                 div()

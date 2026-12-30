@@ -210,7 +210,6 @@ impl ProfilePage {
             .as_ref()
             .map(|p| text(p, "id"))
             .unwrap_or_default();
-        let viewer_subscriber = app::session(cx).read(cx).has_subscription;
         let has_banner_url = self.profile.as_ref().is_some_and(|p| {
             p.get("backgroundImageUrl")
                 .and_then(Value::as_str)
@@ -644,7 +643,7 @@ impl ProfilePage {
                     .child(avatar_box)
                     .child(identity),
             )
-            .when(me && viewer_subscriber, |d| {
+            .when(me, |d| {
                 let label = if has_banner_url {
                     tr("user_profile.change_banner")
                 } else {

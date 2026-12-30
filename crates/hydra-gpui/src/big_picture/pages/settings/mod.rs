@@ -340,11 +340,8 @@ impl SettingsPage {
         let integrations_state = &self.integrations;
         let compatibility_state = &self.compatibility;
         let account_privacy_state = &self.account_privacy;
-        // an active subscription (the Content tab's souvenirs)
-        let subscribed = {
-            let session = crate::app::session(cx).read(cx);
-            session.signed_in && session.has_subscription
-        };
+        // signed in (the Content tab's souvenirs: uploaded or kept here)
+        let subscribed = crate::app::session(cx).read(cx).signed_in;
         let tabs_el = Tabs::new(
             "settings-page-tabs",
             tab_items,

@@ -14,7 +14,8 @@ use crate::components::modal::{self, Confirm};
 use crate::components::segmented::segmented;
 use crate::components::text_field::{FieldTheme, text_field, text_state};
 use crate::components::title_tip::title;
-use crate::components::{ButtonTheme, button};
+
+use crate::components::{Button, ButtonTheme, button};
 use crate::data::{self, format_bytes};
 use crate::images::{ImageCache, Recipe};
 use crate::services::wine_manager::{self as service, Action, PrefixRow, Snapshot, Version};
@@ -29,6 +30,11 @@ const THUMBS: usize = 3;
 const NAMED: usize = 8;
 const TOOLS_WIDTH: f32 = 160.;
 const ACTION_WIDTH: f32 = 104.;
+#[cfg(test)]
+const NAME_WIDTH: f32 = 160.;
+const NARROW: f32 = 640.;
+const LABELLED_GAMES: f32 = 778.;
+const OUTSIDE: f32 = 578.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -46,6 +52,7 @@ impl Tab {
 }
 
 pub struct WineManager {
+    width: Option<f32>,
     tab: Tab,
     tool: Tool,
     search: Entity<EditableTextState>,
@@ -80,6 +87,7 @@ pub fn entity(cx: &mut App) -> Entity<WineManager> {
         })
         .detach();
         WineManager {
+            width: None,
             icons: ImageCache::new(crate::app::loader(), done_tx).with_failed_retry(),
             games: HashMap::new(),
             tab: Tab::Dashboard,
@@ -95,6 +103,68 @@ pub fn entity(cx: &mut App) -> Entity<WineManager> {
 pub fn opened(cx: &mut App) {
     service::refresh();
     service::browse(entity(cx).read(cx).tool);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    folded: bool,
+    icons: bool,
+    text: f32,
+    size: f32,
+    actions: f32,
+    lead: f32,
+}
+
+impl Columns {
+    fn installed(width: f32) -> Columns {
+        let folded = width < NARROW;
+        Columns {
+            folded,
+            icons: folded,
+            text: if folded { 0. } else { 110. },
+            size: if folded { 0. } else { 70. },
+            actions: if folded { 163. } else { 190. },
+            lead: 0.,
+        }
+    }
+
+    fn games(width: f32) -> Columns {
+        let folded = width < NARROW;
+        let icons = width < LABELLED_GAMES;
+        Columns {
+            folded,
+            icons,
+            text: if folded { 0. } else { 150. },
+            size: if folded { 0. } else { 70. },
+            actions: if icons { 96. } else { 280. },
+            lead: 20.,
+        }
+    }
+
+    fn cells(&self, text: impl IntoElement, size: impl IntoElement) -> Vec<Div> {
+        if self.folded {
+            return Vec::new();
+        }
+        vec![cell(self.text).child(text), cell(self.size).child(size)]
+    }
+
+    fn actions(&self) -> Div {
+        let row = actions();
+        if self.folded {
+            row
+        } else {
+            row.w(px(self.actions))
+        }
+    }
+
+    #[cfg(test)]
+    fn taken(&self) -> f32 {
+        let cells: Vec<f32> = [self.text, self.size, self.actions, self.lead]
+            .into_iter()
+            .filter(|width| *width > 0.)
+            .collect();
+        cells.iter().sum::<f32>() + 12. * cells.len() as f32 + 30.
+    }
 }
 
 fn size(bytes: u64) -> SharedString {
@@ -141,9 +211,36 @@ fn grow() -> Div {
     div().flex_1().min_w_0()
 }
 
-fn actions(width: f32) -> Div {
+fn small_button(id: impl Into<gpui::ElementId>, glyph: &str, key: &str, icon_only: bool) -> Button {
+    let shown = button(id, ButtonTheme::Outline)
+        .small(true)
+        .glyph(glyph, 14.);
+    if icon_only {
+        shown.w(px(28.)).px_0()
+    } else {
+        shown.label(tr(key))
+    }
+}
+
+fn tip(shown: gpui::Stateful<Div>, key: &str, icon_only: bool) -> gpui::Stateful<Div> {
+    if icon_only {
+        title(shown, tr(key))
+    } else {
+        shown
+    }
+}
+
+fn joined(parts: impl IntoIterator<Item = SharedString>) -> Option<SharedString> {
+    let parts: Vec<String> = parts
+        .into_iter()
+        .filter(|part| !part.is_empty() && part.as_ref() != "—")
+        .map(|part| part.to_string())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · ").into())
+}
+
+fn actions() -> Div {
     div()
-        .w(px(width))
         .flex_none()
         .flex()
         .items_center()
@@ -176,12 +273,12 @@ fn library_icons() -> HashMap<String, (Option<String>, u8)> {
         .collect()
 }
 
-fn progress(done: u64, total: Option<u64>) -> (Div, SharedString) {
+fn progress(done: u64, total: Option<u64>, width: f32) -> (Div, SharedString) {
     let fraction = total
         .filter(|total| *total > 0)
         .map(|total| (done as f32 / total as f32).min(1.));
     let bar = div()
-        .w(px(110.))
+        .w(px(width))
         .h(px(6.))
         .rounded(px(3.))
         .bg(white(0.12))
@@ -199,9 +296,9 @@ fn progress(done: u64, total: Option<u64>) -> (Div, SharedString) {
     (bar, label)
 }
 
-fn downloading(id: String, release: &Release) -> Option<[AnyElement; 2]> {
+fn downloading(id: String, release: &Release, width: f32) -> Option<[AnyElement; 2]> {
     let download = service::download_of(release)?;
-    let (bar, label) = progress(download.done(), release.size);
+    let (bar, label) = progress(download.done(), release.size, width);
     let release = release.clone();
     let stop = button(SharedString::from(id), ButtonTheme::Outline)
         .small(true)
@@ -350,6 +447,32 @@ fn pick_new_folder(row: PrefixRow) {
 }
 
 impl WineManager {
+    fn content_width(&self) -> f32 {
+        self.width.unwrap_or(NARROW)
+    }
+
+    fn measure(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = cx.entity().downgrade();
+        let shown = self.width;
+        gpui::canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width);
+                if shown == Some(width) {
+                    return;
+                }
+                cx.defer(move |cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.width = Some(width);
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     fn load_icons(&mut self, window: &mut gpui::Window) {
         self.games = library_icons();
         let px = (20.0 * window.scale_factor()).ceil() as u32;
@@ -384,7 +507,7 @@ impl WineManager {
         cx.notify();
     }
 
-    pub fn title_buttons(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    fn toolbar(&mut self, cx: &mut Context<Self>) -> Div {
         let tabs = Tab::ALL
             .into_iter()
             .map(|(_, key, glyph)| {
@@ -430,16 +553,14 @@ impl WineManager {
             ),
             Tab::Browse => None,
         };
-        Some(
-            div()
-                .flex_1()
-                .ml(px(16.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(tabs)
-                .children(side),
-        )
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(tabs)
+            .children(side)
     }
 
     fn remove_unused_button(&self) -> Option<AnyElement> {
@@ -461,7 +582,7 @@ impl WineManager {
         Some(
             button("wine-manager-remove-unused", ButtonTheme::Outline)
                 .small(true)
-                .glyph("trash", 14.)
+                .glyph("trash-14", 14.)
                 .label(label)
                 .on_click(|_, _, cx| service::remove_unused(cx))
                 .into_any_element(),
@@ -491,8 +612,10 @@ impl WineManager {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(20.))
+                    .gap_x(px(20.))
+                    .gap_y(px(4.))
                     .child(
                         div()
                             .text_size(px(18.))
@@ -531,7 +654,13 @@ impl WineManager {
             )
     }
 
-    fn version_row(&self, snapshot: &Snapshot, index: usize, version: &Version) -> Div {
+    fn version_row(
+        &self,
+        snapshot: &Snapshot,
+        index: usize,
+        version: &Version,
+        columns: Columns,
+    ) -> Div {
         let installed = &version.installed;
         let in_steam = installed
             .path
@@ -560,59 +689,85 @@ impl WineManager {
         } else {
             "—".into_any_element()
         };
-        let mut buttons = actions(190.);
+        let mut buttons = columns.actions();
+        let mut stopping = false;
         if let Some(update) = &version.update {
-            match downloading(format!("wine-update-stop-{index}"), update) {
-                Some(shown) => buttons = buttons.children(shown),
+            match downloading(format!("wine-update-stop-{index}"), update, 48.) {
+                Some(shown) => {
+                    stopping = true;
+                    buttons = buttons.children(shown);
+                }
                 None => {
                     let (update, path) = (update.clone(), installed.path.clone());
-                    buttons = buttons.child(
-                        button(("wine-update", index), ButtonTheme::Primary)
-                            .small(true)
-                            .glyph("upload", 14.)
-                            .label(tr("wine_manager.update"))
-                            .on_click(move |_, _, _| {
-                                service::download(update.clone(), Some(path.clone()))
-                            }),
-                    );
+                    let shown = small_button(
+                        ("wine-update", index),
+                        "arrow-up-16",
+                        "wine_manager.update",
+                        columns.icons,
+                    )
+                    .on_click(move |_, _, _| service::download(update.clone(), Some(path.clone())));
+                    buttons = buttons.child(tip(shown, "wine_manager.update", columns.icons));
                 }
             }
         }
         if installed.removable {
             let (snapshot, version) = (snapshot.clone(), version.clone());
-            buttons = buttons.child(
-                button(("wine-remove", index), ButtonTheme::Outline)
-                    .small(true)
-                    .glyph("trash", 14.)
-                    .label(tr("wine_manager.remove"))
-                    .disabled(installed.used_by_steam)
-                    .on_click(move |_, _, cx| remove_version(&snapshot, &version, cx)),
-            );
+            let icon_only = columns.icons || stopping;
+            let shown = small_button(
+                ("wine-remove", index),
+                "trash-14",
+                "wine_manager.remove",
+                icon_only,
+            )
+            .disabled(installed.used_by_steam)
+            .on_click(move |_, _, cx| remove_version(&snapshot, &version, cx));
+            buttons = buttons.child(tip(shown, "wine_manager.remove", icon_only));
         }
-        row()
-            .child(two_lines(installed.name.clone().into(), note))
-            .child(cell(80.).child(if installed.removable {
-                size(version.size)
+        let bytes: SharedString = if installed.removable {
+            size(version.size)
+        } else {
+            "—".into()
+        };
+        let second = if columns.folded {
+            let users = if !version.used_by.is_empty() {
+                tr_count(
+                    "wine_manager.used_by_games",
+                    version.used_by.len() as f64,
+                    &[],
+                )
+            } else if installed.removable {
+                tr("wine_manager.no_games")
             } else {
-                "—".into()
-            }))
-            .child(cell(180.).child(used))
+                SharedString::default()
+            };
+            joined(note.into_iter().chain([bytes.clone(), users]))
+        } else {
+            note
+        };
+        row()
+            .child(two_lines(installed.name.clone().into(), second))
+            .children(columns.cells(used, bytes).into_iter().rev())
             .child(buttons)
     }
 
     fn dashboard(&self, snapshot: &Snapshot) -> Div {
-        let header = head(vec![
-            grow().child(tr("wine_manager.installed_version")),
-            cell(80.).child(tr("wine_manager.size")),
-            cell(180.).child(tr("wine_manager.used_by_column")),
-            actions(190.),
-        ]);
-        let mut table = boxed().flex().flex_col().child(header);
+        let columns = Columns::installed(self.content_width());
+        let mut header = vec![grow().child(tr("wine_manager.installed_version"))];
+        header.extend(
+            columns
+                .cells(tr("wine_manager.used_by_column"), tr("wine_manager.size"))
+                .into_iter()
+                .rev(),
+        );
+        if !columns.folded {
+            header.push(columns.actions());
+        }
+        let mut table = boxed().flex().flex_col().child(head(header));
         if snapshot.versions.is_empty() {
             table = table.child(message(tr("wine_manager.no_versions")));
         }
         for (index, version) in snapshot.versions.iter().enumerate() {
-            table = table.child(self.version_row(snapshot, index, version));
+            table = table.child(self.version_row(snapshot, index, version, columns));
         }
         div()
             .flex()
@@ -653,7 +808,16 @@ impl WineManager {
         });
         let mut buttons = div().flex_none().flex().items_center().gap(px(6.));
         let mut used_note = None;
-        if let Some(shown) = downloading(format!("wine-stop-{index}"), release) {
+        let narrow = self.content_width() < NARROW;
+        let bar = if narrow { 48. } else { 110. };
+        let wide = |shown: Button| {
+            if narrow {
+                shown
+            } else {
+                shown.w(px(ACTION_WIDTH))
+            }
+        };
+        if let Some(shown) = downloading(format!("wine-stop-{index}"), release, bar) {
             buttons = buttons.children(shown);
         } else if let Some(version) = here {
             let steam = version.installed.used_by_steam;
@@ -667,40 +831,38 @@ impl WineManager {
                 used_note = Some(tr("wine_manager.used_by_steam"));
             }
             let (snapshot, version) = (snapshot.clone(), version.clone());
-            buttons = buttons.child(
-                button(("wine-release-remove", index), ButtonTheme::Outline)
-                    .small(true)
-                    .w(px(ACTION_WIDTH))
-                    .glyph("trash", 14.)
-                    .label(tr("wine_manager.remove"))
-                    .disabled(steam || !version.installed.removable)
-                    .on_click(move |_, _, cx| remove_version(&snapshot, &version, cx)),
-            );
+            let shown = wide(small_button(
+                ("wine-release-remove", index),
+                "trash-14",
+                "wine_manager.remove",
+                narrow,
+            ))
+            .disabled(steam || !version.installed.removable)
+            .on_click(move |_, _, cx| remove_version(&snapshot, &version, cx));
+            buttons = buttons.child(tip(shown, "wine_manager.remove", narrow));
         } else {
             let wanted = release.clone();
-            buttons = buttons.child(
-                button(("wine-download", index), ButtonTheme::Outline)
-                    .small(true)
-                    .w(px(ACTION_WIDTH))
-                    .glyph("download", 14.)
-                    .label(tr("wine_manager.download"))
-                    .on_click(move |_, _, _| service::download(wanted.clone(), None)),
-            );
+            let shown = wide(small_button(
+                ("wine-download", index),
+                "download",
+                "wine_manager.download",
+                narrow,
+            ))
+            .on_click(move |_, _, _| service::download(wanted.clone(), None));
+            buttons = buttons.child(tip(shown, "wine_manager.download", narrow));
         }
         let bytes = match release.size {
             Some(bytes) if bytes >= 1 << 20 => size(bytes),
             Some(_) => tr("wine_manager.under_1_mb"),
             None => tr("wine_manager.source"),
         };
-        let details = [Some(release.date.clone().into()), Some(bytes), used_note]
-            .into_iter()
-            .flatten()
-            .filter(|part: &SharedString| !part.is_empty() && part.as_ref() != "—")
-            .map(|part| part.to_string())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let details = joined(
+            [Some(release.date.clone().into()), Some(bytes), used_note]
+                .into_iter()
+                .flatten(),
+        );
         row()
-            .child(two_lines(release.tag.clone().into(), Some(details.into())))
+            .child(two_lines(release.tag.clone().into(), details))
             .child(buttons)
     }
 
@@ -743,6 +905,8 @@ impl WineManager {
                 table = table.child(
                     message(tr("wine_manager.list_failed"))
                         .justify_between()
+                        .flex_wrap()
+                        .py(px(8.))
                         .child(
                             button("wine-retry", ButtonTheme::Outline)
                                 .small(true)
@@ -770,7 +934,7 @@ impl WineManager {
         )
     }
 
-    fn prefix_row(&self, index: usize, found: &PrefixRow) -> Div {
+    fn prefix_row(&self, index: usize, found: &PrefixRow, columns: Columns) -> Div {
         let prefix = &found.prefix;
         let games: SharedString = prefix
             .games
@@ -803,11 +967,22 @@ impl WineManager {
         let keys: Vec<String> = prefix.games.iter().map(|game| game.key.clone()).collect();
         let off = running || busy;
         let action = |id: &'static str, glyph: &'static str, key: &'static str| {
-            button((id, index), ButtonTheme::Outline)
-                .small(true)
-                .glyph(glyph, 14.)
-                .label(tr(key))
-                .disabled(off)
+            small_button((id, index), glyph, key, columns.icons).disabled(off)
+        };
+        let shown = if columns.folded && !off {
+            joined([proton.clone(), size(found.size)])
+        } else {
+            Some(shown)
+        };
+        let recreate_tip: SharedString = if columns.icons {
+            format!(
+                "{}\n{}",
+                tr("wine_manager.recreate"),
+                tr("wine_manager.recreate_tip")
+            )
+            .into()
+        } else {
+            tr("wine_manager.recreate_tip")
         };
         let (moved, recreated, deleted) = (found.clone(), found.clone(), found.clone());
         let (for_recreate, for_delete) = (games.clone(), games.clone());
@@ -815,20 +990,22 @@ impl WineManager {
             .child(self.thumbs(&keys[..keys.len().min(1)]))
             .child(
                 title(
-                    two_lines(games, Some(shown)).id(("wine-prefix", index)),
+                    two_lines(games, shown).id(("wine-prefix", index)),
                     SharedString::from(path),
                 )
                 .into_any_element(),
             )
-            .child(cell(150.).child(proton))
-            .child(cell(70.).child(size(found.size)))
+            .children(columns.cells(proton, size(found.size)))
             .child(
-                actions(280.)
-                    .child(
+                columns
+                    .actions()
+                    .child(tip(
                         action("wine-move", "file-directory", "wine_manager.move")
                             .on_click(move |_, _, _| pick_new_folder(moved.clone())),
-                    )
-                    .child(
+                        "wine_manager.move",
+                        columns.icons,
+                    ))
+                    .child(title(
                         action("wine-recreate", "sync", "wine_manager.recreate").on_click(
                             move |_, _, _| {
                                 confirm_action(
@@ -838,32 +1015,34 @@ impl WineManager {
                                 )
                             },
                         ),
-                    )
-                    .child(
-                        action("wine-delete", "trash", "wine_manager.delete").on_click(
+                        recreate_tip,
+                    ))
+                    .child(tip(
+                        action("wine-delete", "trash-14", "wine_manager.delete").on_click(
                             move |_, _, _| {
                                 confirm_action(deleted.clone(), for_delete.clone(), Action::Delete)
                             },
                         ),
-                    ),
+                        "wine_manager.delete",
+                        columns.icons,
+                    )),
             )
     }
 
     fn games(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let wanted = self.search.read(cx).as_str().trim().to_lowercase();
         let matches = |title: &str| title.to_lowercase().contains(&wanted);
-        let header = head(vec![
-            cell(20.),
-            grow().child(tr("wine_manager.game")),
-            cell(150.).child(tr("wine_manager.version")),
-            cell(70.).child(tr("wine_manager.size")),
-            actions(280.),
-        ]);
-        let mut table = boxed().flex().flex_col().child(header);
+        let columns = Columns::games(self.content_width());
+        let mut header = vec![cell(20.), grow().child(tr("wine_manager.game"))];
+        header.extend(columns.cells(tr("wine_manager.version"), tr("wine_manager.size")));
+        if !columns.folded {
+            header.push(columns.actions());
+        }
+        let mut table = boxed().flex().flex_col().child(head(header));
         let mut shown = 0;
         for (index, found) in snapshot.prefixes.iter().enumerate() {
             if found.prefix.games.iter().any(|game| matches(&game.title)) {
-                table = table.child(self.prefix_row(index, found));
+                table = table.child(self.prefix_row(index, found, columns));
                 shown += 1;
             }
         }
@@ -875,32 +1054,34 @@ impl WineManager {
             let games: SharedString = gone.titles.join(", ").into();
             let (path, archive) = (gone.path.clone(), gone.backup.path.clone());
             let named = games.clone();
+            let delete = small_button(
+                ("wine-forget", index),
+                "trash-14",
+                "wine_manager.delete_backup",
+                columns.icons,
+            )
+            .on_click(move |_, _, cx| {
+                confirm_delete_backup(path.clone(), archive.clone(), named.clone(), cx)
+            });
             table = table.child(
                 row()
                     .child(cell(20.))
                     .child(two_lines(games, Some(tr("wine_manager.deleted_note"))))
-                    .child(cell(150.).child("—"))
-                    .child(cell(70.).child(size(gone.backup.size)))
-                    .child(
-                        actions(280.).child(
-                            button(("wine-forget", index), ButtonTheme::Outline)
-                                .small(true)
-                                .glyph("trash", 14.)
-                                .label(tr("wine_manager.delete_backup"))
-                                .on_click(move |_, _, cx| {
-                                    confirm_delete_backup(
-                                        path.clone(),
-                                        archive.clone(),
-                                        named.clone(),
-                                        cx,
-                                    )
-                                }),
-                        ),
-                    ),
+                    .children(columns.cells("—", size(gone.backup.size)))
+                    .child(columns.actions().child(tip(
+                        delete,
+                        "wine_manager.delete_backup",
+                        columns.icons,
+                    ))),
             );
         }
         if shown == 0 {
-            table = table.child(message(tr("wine_manager.no_prefixes")));
+            let nothing = if snapshot.prefixes.is_empty() && snapshot.deleted.is_empty() {
+                "wine_manager.no_prefixes"
+            } else {
+                "library.no_results"
+            };
+            table = table.child(message(tr(nothing)));
         }
         div()
             .flex()
@@ -915,8 +1096,21 @@ impl WineManager {
 
 impl Render for WineManager {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.width.is_none() {
+            let width = f32::from(window.viewport_size().width) - OUTSIDE;
+            self.width = Some(width.min(super::HYDRA_PLUS_WIDTH));
+        }
+        let page = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_size(px(13.))
+            .text_color(hex(theme::BODY))
+            .child(self.measure(cx))
+            .child(self.toolbar(cx));
         let Some(snapshot) = service::snapshot() else {
-            return boxed().child(message(tr("wine_manager.loading")));
+            return page.child(boxed().child(message(tr("wine_manager.loading"))));
         };
         self.load_icons(window);
         let body = match self.tab {
@@ -924,9 +1118,32 @@ impl Render for WineManager {
             Tab::Browse => self.browse(&snapshot, cx),
             Tab::Games => self.games(&snapshot, cx),
         };
-        div()
-            .text_size(px(13.))
-            .text_color(hex(theme::BODY))
-            .child(body)
+        page.child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn every_window_leaves_room_for_the_names(width in 420f32..4000.) {
+            for columns in [Columns::installed(width), Columns::games(width)] {
+                prop_assert!(width - columns.taken() >= NAME_WIDTH, "{width}: {columns:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_folds_the_columns_under_the_name() {
+        for columns in [Columns::installed(446.), Columns::games(446.)] {
+            assert!(columns.folded && columns.icons, "{columns:?}");
+        }
+        for columns in [Columns::installed(880.), Columns::games(880.)] {
+            assert!(!columns.folded && !columns.icons, "{columns:?}");
+        }
+        assert!(!Columns::installed(702.).folded && !Columns::games(702.).folded);
     }
 }

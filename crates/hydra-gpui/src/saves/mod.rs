@@ -10,7 +10,7 @@ pub mod choices;
 mod keep;
 mod page;
 mod panel;
-mod questions;
+pub(crate) mod questions;
 mod reload;
 
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ pub(crate) use panel::{
 };
 pub use panel::{game_panel, general, settings_panel};
 pub use questions::entity;
-pub(crate) use questions::{HeldLaunch, held_launch};
+pub(crate) use questions::{Held, HeldLaunch, HeldSide, Reply, held_launch};
 pub(crate) use reload::Reload;
 
 /// Games write their last save while they shut down.
@@ -435,19 +435,7 @@ pub fn before_launch(ctx: &Ctx, id: &GameId, executable: &str, prepared: &Prepar
         }
         Ok(question) => {
             let id = id.clone();
-            ui_thread::invoke(move |cx| {
-                if crate::big_picture::ask_save(&id, &title, &question, cx) {
-                    return;
-                }
-                let path = format!(
-                    "/game/{}/{}?title={}",
-                    id.shop,
-                    id.object_id,
-                    nav::encode(&title)
-                );
-                shell::focus_main_and_navigate(path, cx);
-                questions::ask_save(id, title, question, cx);
-            });
+            ui_thread::invoke(move |cx| ask(id, title, Held::Save(question), cx));
             false
         }
         // playing without the other PC's save forks it, and that is asked
@@ -460,6 +448,20 @@ pub fn before_launch(ctx: &Ctx, id: &GameId, executable: &str, prepared: &Prepar
             true
         }
     }
+}
+
+pub(crate) fn ask(id: GameId, title: String, held: Held, cx: &mut App) {
+    if crate::big_picture::ask_launch(&id, &title, &held, cx) {
+        return;
+    }
+    let path = format!(
+        "/game/{}/{}?title={}",
+        id.shop,
+        id.object_id,
+        nav::encode(&title)
+    );
+    shell::focus_main_and_navigate(path, cx);
+    questions::ask_launch(id, title, held, cx);
 }
 
 // ---- how things read ----

@@ -324,6 +324,9 @@ pub fn play_member(
     ui_thread::spawn(
         "launch-game",
         move || {
+            if super::wine_manager::hold_for_backup(&shop, &object_id) {
+                return None;
+            }
             let launch = || {
                 let launched = hydra_launch::launch_game(
                     &db,
@@ -408,7 +411,12 @@ fn play_managed_epic(
     let object_id = object_id.to_string();
     ui_thread::spawn(
         "launch-epic-game",
-        move || super::epic_launch::launch(&db, &object_id, &executable, options.as_deref(), epic),
+        move || {
+            if super::wine_manager::hold_for_backup("epic", &object_id) {
+                return Ok(None);
+            }
+            super::epic_launch::launch(&db, &object_id, &executable, options.as_deref(), epic)
+        },
         move |result, cx| match result {
             Ok(Some(_)) => {
                 refresh_running();

@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use crate::app::{tr, tr_count};
 use crate::components::compact::{self, bar, lead};
-use crate::components::title_tip::title;
 use crate::components::{ButtonTheme, button};
 use crate::services::hydra_toast as toast;
 use crate::{app, ui_thread};
@@ -382,10 +381,13 @@ pub fn settings_panel() -> AnyElement {
         _ => tr("steam_import.text"),
     };
     let row = |glyph, label, note: SharedString| {
-        bar()
-            .child(lead(glyph))
-            .child(div().w(px(160.)).flex_none().child(label))
-            .child(title(compact::note(note.clone()).id(glyph), note))
+        bar().child(lead(glyph)).py(px(6.)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(label)
+                .child(compact::hint(note).mt_0()),
+        )
     };
     let games = row("steam-logo", tr("steam_import.group"), text).child(
         button("steam-import", ButtonTheme::Outline)

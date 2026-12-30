@@ -40,6 +40,7 @@ jobs:
               exit 1
             fi
             label=${GITHUB_REF_NAME#hydraplus-}
+            title="Hydra+ $label Released"
           else
             last=$(git ls-remote --tags --refs origin "hydraplus-v$version.rc*" |
               sed -nE 's/.*\.rc([0-9]+)-([0-9]+)$/\1 \2/p' | sort -k1,1n -k2,2n | tail -n 1)
@@ -50,6 +51,7 @@ jobs:
               build=1
             fi
             label="v$version.rc$rc-$build"
+            title="Hydra+ $label"
             echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
           fi
           notes="$RUNNER_TEMP/description.md"
@@ -67,7 +69,7 @@ jobs:
           fi
           echo "NOTES=$notes" >> "$GITHUB_ENV"
           echo "LABEL=$label" >> "$GITHUB_ENV"
-          echo "TITLE=Hydra+ $label" >> "$GITHUB_ENV"
+          echo "TITLE=$title" >> "$GITHUB_ENV"
       - uses: ./.github/actions/container
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -94,10 +96,15 @@ jobs:
         run: |
           cd dist
           for file in hydraplus-[0-9]*.pkg.tar.zst; do
-            mv -- "$file" "hydraplus-v${file#hydraplus-}"
+            if [ "$GITHUB_REF_TYPE" = tag ]; then
+              mv -- "$file" "hydraplus-$LABEL-x86_64.pkg.tar.zst"
+            else
+              mv -- "$file" "hydraplus-v${file#hydraplus-}"
+            fi
           done
-          files=(hydraplus-"$LABEL"-x86_64.AppImage hydraplus-"$LABEL"-x86_64.flatpak
-            hydraplus-"$LABEL"-amd64.deb hydraplus-v*.pkg.tar.zst)
+          files=(hydraplus-"$LABEL"-x86_64.AppImage{,.zsync} hydraplus-"$LABEL"-x86_64.flatpak
+            hydraplus-"$LABEL"-amd64.deb hydraplus-v*.pkg.tar.zst
+            hydraplus-"$LABEL"-parts.txt hydraplus-"$LABEL"-part-*.tar.zst)
           sha256sum "${files[@]}" | tee SHA256SUMS
           options=(--verify-tag)
           if [ "$GITHUB_REF_TYPE" != tag ]; then

@@ -24,4 +24,17 @@ fn main() {
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "0.0.0".into());
     println!("cargo:rustc-env=HYDRA_APP_VERSION={version}");
+
+    let ours = manifest.join("../../HYDRAPLUS_VERSION");
+    println!("cargo:rerun-if-changed={}", ours.display());
+    println!("cargo:rerun-if-env-changed=HYDRAPLUS_BUILD_LABEL");
+    let label = std::env::var("HYDRAPLUS_BUILD_LABEL")
+        .ok()
+        .filter(|text| !text.is_empty())
+        .or_else(|| {
+            let version = std::fs::read_to_string(&ours).ok()?;
+            Some(format!("{}-beta-local", version.trim()))
+        })
+        .unwrap_or_default();
+    println!("cargo:rustc-env=HYDRAPLUS_BUILD_LABEL={label}");
 }

@@ -5,7 +5,7 @@ use gpui::{
     SharedString, Styled, Window, div, px,
 };
 use hydra_bp_nav::{FocusDirection, FocusOverrideTarget, FocusOverrides};
-use hydra_cloud_save::local::{Launch, Side};
+use hydra_cloud_save::local::Launch;
 use hydra_cloud_save::model::GameId;
 
 use crate::app::tr;
@@ -18,7 +18,7 @@ use crate::big_picture::nav::{
     elements::{FocusItem, Group},
 };
 use crate::big_picture::theme;
-use crate::saves::{self, Answer, HeldLaunch};
+use crate::saves::{self, Held, HeldLaunch, HeldSide, Reply};
 
 const CONTENT_REGION: &str = "launch-question-content";
 const LIST_REGION: &str = "launch-question-list";
@@ -28,7 +28,7 @@ const DONT_START_ID: &str = "launch-question-dont-start";
 struct Asked {
     game: GameId,
     title: String,
-    launch: Launch,
+    held: Held,
     picked: usize,
     from: Option<String>,
 }
@@ -65,7 +65,7 @@ impl LaunchQuestion {
         }
     }
 
-    pub fn open(&mut self, game: GameId, title: String, launch: Launch) {
+    pub fn open(&mut self, game: GameId, title: String, held: Held) {
         let from = match self.asked.take() {
             Some(before) => before.from,
             None => nav::current_focus_id(),
@@ -73,7 +73,7 @@ impl LaunchQuestion {
         self.asked = Some(Asked {
             game,
             title,
-            launch,
+            held,
             picked: 0,
             from,
         });
@@ -90,10 +90,53 @@ impl LaunchQuestion {
         Some(asked.game)
     }
 
-    fn answer(&mut self, answer: Answer, window: &mut Window, cx: &mut gpui::App) {
-        if let Some(game) = self.close(window) {
-            cx.defer(move |cx| saves::play_with(&game, answer, cx));
-        }
+    fn answer(&mut self, reply: Reply, window: &mut Window, cx: &mut gpui::App) {
+        let game = if reply.keeps_open() {
+            self.asked.as_ref().map(|asked| asked.game.clone())
+        } else {
+            self.close(window)
+        };
+        let Some(game) = game else {
+            return;
+        };
+        let asked = game.clone();
+        let handle = window.window_handle();
+        cx.defer(move |cx| {
+            reply.act(
+                game,
+                |missing, cx| {
+                    if let Some(root) = crate::big_picture::root() {
+                        root.update(cx, |root, cx| {
+                            if let Some(asked) = &mut root.launch_question.asked {
+                                asked.held.still_missing(missing);
+                                cx.notify();
+                            }
+                        });
+                    }
+                },
+                move |cx| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            crate::big_picture::root().is_some_and(|root| {
+                                root.update(cx, |root, cx| {
+                                    let question = &mut root.launch_question;
+                                    let waiting = question
+                                        .asked
+                                        .as_ref()
+                                        .is_some_and(|open| open.game == asked);
+                                    if waiting {
+                                        question.close(window);
+                                        cx.notify();
+                                    }
+                                    waiting
+                                })
+                            })
+                        })
+                        .unwrap_or(false)
+                },
+                cx,
+            )
+        });
     }
 
     pub fn render(&self, window: &mut Window) {
@@ -101,13 +144,13 @@ impl LaunchQuestion {
             return;
         };
         let picked = asked.picked;
-        let Some(held) = saves::held_launch(&asked.title, &asked.launch, picked) else {
+        let Some(held) = saves::held_launch(&asked.title, &asked.held, picked) else {
             return;
         };
         let main = answer_id(held.answers.len() - 1);
-        let focus = match &asked.launch {
-            Launch::Choose(_) => side_id(0),
-            Launch::Arriving(_) => DONT_START_ID.to_string(),
+        let focus = match &asked.held {
+            Held::Save(Launch::Choose(_)) => side_id(0),
+            Held::Save(Launch::Arriving(_)) => DONT_START_ID.to_string(),
             _ => main.clone(),
         };
         let close = handler(|question, window, _| {
@@ -128,6 +171,13 @@ impl LaunchQuestion {
         .render(&self.motion, window, move |window| {
             Group::vertical(CONTENT_REGION).scope(|| {
                 let sides = sides(&held, picked, &main);
+                let note = held.note.clone().map(|note| {
+                    div()
+                        .text_right()
+                        .text_size(px(14.))
+                        .text_color(theme::alert())
+                        .child(note)
+                });
                 let actions = actions(held, picked, close, window);
                 div()
                     .relative()
@@ -137,6 +187,7 @@ impl LaunchQuestion {
                     .child(nav::elements::region_probe(CONTENT_REGION))
                     .child(sides)
                     .child(actions)
+                    .children(note)
                     .into_any_element()
             })
         });
@@ -154,7 +205,12 @@ fn sides(held: &HeldLaunch, picked: usize, main: &str) -> AnyElement {
             .enumerate()
             .map(|(index, side)| {
                 if !held.choose {
-                    return side_row(side, "monitor", false).into_any_element();
+                    return side_row(
+                        side,
+                        if held.drive { "hard-drive" } else { "monitor" },
+                        false,
+                    )
+                    .into_any_element();
                 }
                 let id = side_id(index);
                 let main = main.to_string();
@@ -179,7 +235,7 @@ fn sides(held: &HeldLaunch, picked: usize, main: &str) -> AnyElement {
                     "circle"
                 };
                 FocusItem::new(id.clone())
-                    .label(side.device_name.clone())
+                    .label(side.title.clone())
                     .navigation_overrides(
                         FocusOverrides::new()
                             .with(FocusDirection::Up, up)
@@ -207,7 +263,7 @@ fn sides(held: &HeldLaunch, picked: usize, main: &str) -> AnyElement {
     })
 }
 
-fn side_row(side: &Side, mark: &'static str, focused: bool) -> gpui::Div {
+fn side_row(side: &HeldSide, mark: &'static str, focused: bool) -> gpui::Div {
     div()
         .relative()
         .flex()
@@ -244,14 +300,14 @@ fn side_row(side: &Side, mark: &'static str, focused: bool) -> gpui::Div {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .child(side.device_name.clone()),
+                        .child(side.title.clone()),
                 )
                 .child(
                     div()
                         .text_size(px(14.))
                         .line_height(theme::normal_line_height(14.))
                         .text_color(theme::text_secondary())
-                        .child(saves::side_details(side)),
+                        .child(side.details.clone()),
                 ),
         )
 }

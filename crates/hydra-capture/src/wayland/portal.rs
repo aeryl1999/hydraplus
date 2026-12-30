@@ -1,7 +1,8 @@
 //! The ScreenCast portal (org.freedesktop.portal.ScreenCast): the user picks
 //! a window to share and the portal hands over its PipeWire stream. One
-//! window, the cursor hidden when the portal can, nothing persisted; the
-//! session stays open until the share is dropped.
+//! window, the cursor hidden when the portal can; the session stays open
+//! until the share is dropped. The portal is asked to remember the window: the
+//! single-use restore token from `Start` shares it again without a prompt.
 //!
 //! Each call answers through a Request object's Response signal; the
 //! request path is known in advance (`handle_token`), so the signal is
@@ -21,6 +22,10 @@ const SCREENCAST: &str = "org.freedesktop.portal.ScreenCast";
 const SOURCE_WINDOW: u32 = 2;
 /// CursorMode Hidden
 const CURSOR_HIDDEN: u32 = 1;
+/// PersistMode: until explicitly revoked
+const PERSIST_UNTIL_REVOKED: u32 = 2;
+/// The first ScreenCast version with persist_mode
+const PERSIST_VERSION: u32 = 4;
 
 #[derive(Debug)]
 pub enum ShareError {
@@ -58,6 +63,8 @@ pub struct PortalShare {
     pub remote: Option<OwnedFd>,
     /// The stream's size, when the portal tells it.
     pub size: Option<(i32, i32)>,
+    /// What shares this window again, once.
+    pub restore_token: Option<String>,
 }
 
 impl Drop for PortalShare {
@@ -82,14 +89,18 @@ pub fn available(connection: &Connection) -> bool {
         .is_ok()
 }
 
-/// Ask the user for one window on the session bus.
-pub fn open_window_share() -> Result<PortalShare, ShareError> {
+/// One window on the session bus: the one `restore` remembers, else the one
+/// the user picks.
+pub fn open_window_share(restore: Option<&str>) -> Result<PortalShare, ShareError> {
     let connection = Connection::session().map_err(|_| ShareError::Unavailable)?;
-    open_window_share_on(connection)
+    open_window_share_on(connection, restore)
 }
 
 /// [`open_window_share`] on a given bus (tests use a private one).
-pub fn open_window_share_on(connection: Connection) -> Result<PortalShare, ShareError> {
+pub fn open_window_share_on(
+    connection: Connection,
+    restore: Option<&str>,
+) -> Result<PortalShare, ShareError> {
     if !available(&connection) {
         return Err(ShareError::Unavailable);
     }
@@ -115,20 +126,16 @@ pub fn open_window_share_on(connection: Connection) -> Result<PortalShare, Share
         node_id: 0,
         remote: None,
         size: None,
+        restore_token: None,
     };
     let session_path: ObjectPath<'_> = share.session.as_ref();
     let cursor_modes = proxy
         .get_property::<u32>("AvailableCursorModes")
         .unwrap_or(0);
+    let version = proxy.get_property::<u32>("version").unwrap_or(0);
     request(&connection, |handle_token| {
-        let mut options = HashMap::from([
-            ("handle_token", Value::from(handle_token)),
-            ("types", Value::from(SOURCE_WINDOW)),
-            ("multiple", Value::from(false)),
-        ]);
-        if cursor_modes & CURSOR_HIDDEN != 0 {
-            options.insert("cursor_mode", Value::from(CURSOR_HIDDEN));
-        }
+        let mut options = source_options(version, cursor_modes, restore);
+        options.insert("handle_token", Value::from(handle_token));
         proxy.call_method("SelectSources", &(&session_path, options))
     })?;
     let started = request(&connection, |handle_token| {
@@ -138,6 +145,7 @@ pub fn open_window_share_on(connection: Connection) -> Result<PortalShare, Share
     let (node_id, size) = first_stream(&started).ok_or(ShareError::Cancelled)?;
     share.node_id = node_id;
     share.size = size;
+    share.restore_token = restore_token(&started);
     let options: HashMap<&str, Value<'_>> = HashMap::new();
     let reply = proxy.call_method("OpenPipeWireRemote", &(&session_path, options))?;
     let fd: zbus::zvariant::OwnedFd = reply.body().deserialize()?;
@@ -191,6 +199,36 @@ pub(super) fn request(
     }
 }
 
+/// SelectSources' options.
+fn source_options<'a>(
+    version: u32,
+    cursor_modes: u32,
+    restore: Option<&'a str>,
+) -> HashMap<&'static str, Value<'a>> {
+    let mut options = HashMap::from([
+        ("types", Value::from(SOURCE_WINDOW)),
+        ("multiple", Value::from(false)),
+    ]);
+    if cursor_modes & CURSOR_HIDDEN != 0 {
+        options.insert("cursor_mode", Value::from(CURSOR_HIDDEN));
+    }
+    if version >= PERSIST_VERSION {
+        options.insert("persist_mode", Value::from(PERSIST_UNTIL_REVOKED));
+        if let Some(token) = restore {
+            options.insert("restore_token", Value::from(token));
+        }
+    }
+    options
+}
+
+/// Start's `restore_token`.
+fn restore_token(results: &HashMap<String, OwnedValue>) -> Option<String> {
+    match &**results.get("restore_token")? {
+        Value::Str(token) => Some(token.as_str().to_string()),
+        _ => None,
+    }
+}
+
 /// Start's `streams`: a(ua{sv}), the first one's node id and size.
 fn first_stream(results: &HashMap<String, OwnedValue>) -> Option<(u32, Option<(i32, i32)>)> {
     let Value::Array(streams) = &**results.get("streams")? else {
@@ -208,4 +246,39 @@ fn first_stream(results: &HashMap<String, OwnedValue>) -> Option<(u32, Option<(i
         _ => None,
     };
     Some((*node_id, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_the_portal_to_remember_the_window() {
+        let options = source_options(4, CURSOR_HIDDEN, None);
+        assert_eq!(options.get("persist_mode"), Some(&Value::from(2u32)));
+        assert_eq!(
+            options.get("cursor_mode"),
+            Some(&Value::from(CURSOR_HIDDEN))
+        );
+        assert!(!options.contains_key("restore_token"));
+        let options = source_options(6, 0, Some("saved"));
+        assert_eq!(options.get("restore_token"), Some(&Value::from("saved")));
+        assert!(!options.contains_key("cursor_mode"));
+    }
+
+    #[test]
+    fn an_old_portal_is_not_asked_to_remember() {
+        let options = source_options(3, 0, Some("saved"));
+        assert!(!options.contains_key("persist_mode"));
+        assert!(!options.contains_key("restore_token"));
+        assert_eq!(options.get("types"), Some(&Value::from(SOURCE_WINDOW)));
+    }
+
+    #[test]
+    fn reads_the_token_start_returns() {
+        let value = OwnedValue::try_from(Value::from("next")).unwrap();
+        let results = HashMap::from([("restore_token".to_string(), value)]);
+        assert_eq!(restore_token(&results), Some("next".to_string()));
+        assert_eq!(restore_token(&HashMap::new()), None);
+    }
 }

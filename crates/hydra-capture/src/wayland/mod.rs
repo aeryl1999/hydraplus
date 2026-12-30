@@ -68,8 +68,9 @@ pub trait Share: Send + Sync {
     fn ended(&self) -> bool;
 }
 
-/// Opens a window share (the portal prompt, then the stream). Blocking.
-pub type Opener = Box<dyn Fn() -> Result<Arc<dyn Share>, Failure> + Send + Sync>;
+/// Opens the window share of a share key (the portal prompt unless it is
+/// remembered, then the stream). Blocking.
+pub type Opener = Box<dyn Fn(&str) -> Result<Arc<dyn Share>, Failure> + Send + Sync>;
 
 const CLOSED: &str = "Wayland game window capture session was closed";
 pub const PREPARATION_WAIT: Duration = Duration::from_millis(1_500);
@@ -230,7 +231,7 @@ impl Registry {
         }
         inner.opening.insert(share_key.to_string());
         drop(inner);
-        let opened = (self.opener)();
+        let opened = (self.opener)(share_key);
         let mut inner = self.lock();
         inner.opening.remove(share_key);
         match &opened {
@@ -377,15 +378,45 @@ fn mark_ended(inner: &mut Inner, game_key: &str) {
     }
 }
 
+/// Where the portal's restore tokens are kept, per share key.
+pub trait ShareTokens: Send + Sync {
+    fn load(&self, share_key: &str) -> Option<String>;
+    fn store(&self, share_key: &str, token: Option<&str>);
+}
+
+#[cfg_attr(not(feature = "pipewire"), allow(dead_code))]
+fn with_restore<T>(
+    tokens: &dyn ShareTokens,
+    share_key: &str,
+    open: impl FnOnce(Option<&str>) -> Result<(T, Option<String>), portal::ShareError>,
+) -> Result<T, portal::ShareError> {
+    let opened = open(tokens.load(share_key).as_deref());
+    match &opened {
+        Ok((_, token)) => tokens.store(share_key, token.as_deref()),
+        Err(portal::ShareError::Cancelled) => tokens.store(share_key, None),
+        Err(_) => {}
+    }
+    opened.map(|(share, _)| share)
+}
+
 /// The production opener: the portal's window share and its PipeWire
 /// stream, the first frame awaited for up to `first_frame`.
-pub fn portal_opener(first_frame: Duration) -> Opener {
-    Box::new(move || open_portal_share(first_frame))
+pub fn portal_opener(first_frame: Duration, tokens: Box<dyn ShareTokens>) -> Opener {
+    Box::new(move |share_key| open_portal_share(first_frame, tokens.as_ref(), share_key))
 }
 
 #[cfg(feature = "pipewire")]
-fn open_portal_share(first_frame: Duration) -> Result<Arc<dyn Share>, Failure> {
-    let share = portal::open_window_share().map_err(|error| {
+fn open_portal_share(
+    first_frame: Duration,
+    tokens: &dyn ShareTokens,
+    share_key: &str,
+) -> Result<Arc<dyn Share>, Failure> {
+    let share = with_restore(tokens, share_key, |restore| {
+        let share = portal::open_window_share(restore)?;
+        let token = share.restore_token.clone();
+        Ok((share, token))
+    })
+    .map_err(|error| {
         // a cancelled prompt or a desktop without the portal is expected
         if matches!(error, portal::ShareError::Failed(_)) {
             log::error!("Wayland window share failed: {error:?}");
@@ -404,7 +435,11 @@ fn open_portal_share(first_frame: Duration) -> Result<Arc<dyn Share>, Failure> {
 }
 
 #[cfg(not(feature = "pipewire"))]
-fn open_portal_share(_first_frame: Duration) -> Result<Arc<dyn Share>, Failure> {
+fn open_portal_share(
+    _first_frame: Duration,
+    _tokens: &dyn ShareTokens,
+    _share_key: &str,
+) -> Result<Arc<dyn Share>, Failure> {
     log::warn!("Wayland window capture needs the `pipewire` feature");
     Err(Failure::CaptureError)
 }
@@ -457,4 +492,77 @@ pub enum PixelLayout {
     Bgra,
     Rgbx,
     Rgba,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use portal::ShareError;
+    use proptest::prelude::*;
+
+    #[derive(Default)]
+    struct Tokens(Mutex<HashMap<String, String>>);
+
+    impl ShareTokens for Tokens {
+        fn load(&self, share_key: &str) -> Option<String> {
+            self.0.lock().unwrap().get(share_key).cloned()
+        }
+
+        fn store(&self, share_key: &str, token: Option<&str>) {
+            let mut tokens = self.0.lock().unwrap();
+            match token {
+                Some(token) => tokens.insert(share_key.into(), token.into()),
+                None => tokens.remove(share_key),
+            };
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum Answer {
+        Granted(Option<String>),
+        Cancelled,
+        Unavailable,
+        Failed,
+    }
+
+    fn answer() -> impl Strategy<Value = Answer> {
+        prop_oneof![
+            proptest::option::of("[a-z]{1,8}").prop_map(Answer::Granted),
+            Just(Answer::Cancelled),
+            Just(Answer::Unavailable),
+            Just(Answer::Failed),
+        ]
+    }
+
+    proptest! {
+        /// A token is single-use: each prompt is offered the one the last
+        /// grant returned, until the user cancels or a grant returns none.
+        #[test]
+        fn each_prompt_gets_the_newest_token(
+            answers in proptest::collection::vec((0..2usize, answer()), 1..40),
+        ) {
+            let tokens = Tokens::default();
+            let mut expected: [Option<String>; 2] = [None, None];
+            for (game, answer) in answers {
+                let key = ["a", "b"][game];
+                let mut offered = None;
+                let result = with_restore(&tokens, key, |restore| {
+                    offered = restore.map(str::to_string);
+                    match &answer {
+                        Answer::Granted(token) => Ok(((), token.clone())),
+                        Answer::Cancelled => Err(ShareError::Cancelled),
+                        Answer::Unavailable => Err(ShareError::Unavailable),
+                        Answer::Failed => Err(ShareError::Failed("x".into())),
+                    }
+                });
+                prop_assert_eq!(&offered, &expected[game]);
+                prop_assert_eq!(result.is_ok(), matches!(answer, Answer::Granted(_)));
+                match answer {
+                    Answer::Granted(token) => expected[game] = token,
+                    Answer::Cancelled => expected[game] = None,
+                    Answer::Unavailable | Answer::Failed => {}
+                }
+            }
+        }
+    }
 }

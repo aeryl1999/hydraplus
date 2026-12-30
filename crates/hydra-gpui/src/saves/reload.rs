@@ -58,6 +58,22 @@ impl Reload {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Watched {
+    pub reload: Reload,
+    seen: u64,
+}
+
+impl Watched {
+    pub fn due(&mut self, now: Instant, changes: u64) -> bool {
+        if self.seen != changes {
+            self.seen = changes;
+            self.reload.expire();
+        }
+        self.reload.due(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +127,28 @@ mod tests {
                 reads += 1;
                 prop_assert!(reads <= 2);
             }
+        }
+
+        #[test]
+        fn a_finished_scan_is_always_read(before in 0u8..3, changes in 1u64..5) {
+            let now = Instant::now();
+            let mut list = Watched::default();
+            if before > 0 {
+                prop_assert!(list.due(now, 0));
+                prop_assert!(list.reload.start());
+            }
+            if before == 1 {
+                prop_assert!(list.reload.finish(now));
+                prop_assert!(!list.due(now, 0));
+            }
+            if before == 2 {
+                prop_assert!(!list.due(now, changes));
+                prop_assert!(!list.reload.finish(now));
+            }
+            prop_assert!(list.due(now, changes));
+            prop_assert!(list.reload.start());
+            prop_assert!(list.reload.finish(now));
+            prop_assert!(!list.due(now, changes));
         }
     }
 }

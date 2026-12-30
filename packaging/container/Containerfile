@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   libwayland-dev libvulkan-dev libegl-dev \
   libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libdbus-1-dev \
   libssl-dev libpipewire-0.3-dev libudev-dev libva-dev libvdpau-dev \
-  python3 python3-venv file gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+  python3 python3-venv file zstd zsync gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
 
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 ENV PATH=/opt/zig/bin:/opt/tools:/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin

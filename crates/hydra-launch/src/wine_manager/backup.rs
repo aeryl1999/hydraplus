@@ -214,9 +214,7 @@ fn restore_registry(user: &Path, patch: &str) -> Result<(), String> {
         Registry::default()
     };
     registry.merge(&patch);
-    let partial = user.with_extension("reg.partial");
-    std::fs::write(&partial, registry.to_text()).map_err(error("registry"))?;
-    std::fs::rename(&partial, user).map_err(error("registry"))
+    hydra_core::files::write_atomic(user, registry.to_text().as_bytes()).map_err(error("registry"))
 }
 
 pub fn restore(archive: &Path, prefix: &Path) -> Result<(), String> {
@@ -253,6 +251,11 @@ pub fn restore(archive: &Path, prefix: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn taken_ms(archive: &Path) -> Option<u64> {
+    let name = archive.file_name()?.to_str()?;
+    name.strip_suffix(SUFFIX)?.parse().ok()
+}
+
 pub fn list(dir: &Path) -> Vec<Backup> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -260,11 +263,9 @@ pub fn list(dir: &Path) -> Vec<Backup> {
     let mut found: Vec<Backup> = entries
         .flatten()
         .filter_map(|entry| {
-            let name = entry.file_name();
-            let taken_ms = name.to_str()?.strip_suffix(SUFFIX)?.parse().ok()?;
             Some(Backup {
                 path: entry.path(),
-                taken_ms,
+                taken_ms: taken_ms(&entry.path())?,
                 size: entry.metadata().ok()?.len(),
             })
         })

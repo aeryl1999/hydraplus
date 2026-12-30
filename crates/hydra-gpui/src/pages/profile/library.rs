@@ -358,7 +358,8 @@ impl ProfilePage {
     /// The achievements page (with the user) for subscribers' games that
     /// have achievements, else the game page.
     fn open_game(&mut self, game: &Value, cx: &mut Context<Self>) {
-        if !self.subscribed() || num(game, "achievementCount") as i64 == 0 {
+        let local = self.local_extras();
+        if !(self.subscribed() || local) || num(game, "achievementCount") as i64 == 0 {
             cx.emit(crate::nav::NavEvent::Navigate(game_details_path(game)));
             return;
         }
@@ -367,7 +368,7 @@ impl ProfilePage {
                 &text(game, "shop"),
                 &text(game, "objectId"),
                 &text(game, "title"),
-                Some(&self.user_id),
+                (!local).then_some(self.user_id.as_str()),
             ),
         ));
     }
@@ -401,7 +402,7 @@ impl ProfilePage {
         let achievements = num(game, "achievementCount") as i64;
         let unlocked = num(game, "unlockedAchievementCount") as i64;
         let completed = profile::is_completed(achievements, unlocked);
-        let show_achievements = self.subscribed() && achievements > 0;
+        let show_achievements = (self.subscribed() || self.local_extras()) && achievements > 0;
         let points = num(game, "achievementsPointsEarnedSum");
         let points = (points > 0.0).then(|| profile::achievement_points(points, format_number));
         let seconds = num(game, "playTimeInSeconds");
@@ -991,7 +992,7 @@ impl ProfilePage {
         let awaiting = correcting || !self.loaded_library || (self.loading_library && !has_any);
         let platform = self.platform;
         let sort = self.effective_sort();
-        let subscribed = self.subscribed();
+        let subscribed = self.subscribed() || self.local_extras();
         let (platform_label, platform_glyph) = match platform {
             Platform::Pc => (tr("user_profile.platform_pc"), "device-desktop-14"),
             Platform::Classics => (tr("user_profile.platform_classics"), "classics"),

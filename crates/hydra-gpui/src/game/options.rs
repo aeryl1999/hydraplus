@@ -159,7 +159,7 @@ fn categories(shop: &str, object_id: &str) -> Vec<(&'static str, &'static str, S
         tr("game_details.settings_category_customization"),
     ));
     if crate::saves::supports(shop) {
-        list.push(("saves", "history", tr("saves.title")));
+        list.push(("saves", "bp-floppy-disk", tr("saves.title")));
     }
     // the cloud categories (both Hydra Cloud categories are labelled
     // "Hydra Cloud": a game never has both)

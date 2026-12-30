@@ -57,6 +57,8 @@ pub const LEADERBOARD_NOTIFICATIONS_SHOWN: &str = "leaderboardNotificationsShown
 pub const RECOMPILATION_INSTALLS: &str = "recompilationInstalls";
 pub const RECOMPILATION_LAST_PARENT: &str = "recompilationLastParent";
 pub const THEMES: &str = "themes";
+/// The ScreenCast portal's restore token per share key.
+pub const WAYLAND_SHARE_TOKENS: &str = "wayland-share-tokens";
 
 /// The Electron app's `localStorage` (sidebar width, filters, …), imported
 /// once from Chromium's storage and kept here afterwards.

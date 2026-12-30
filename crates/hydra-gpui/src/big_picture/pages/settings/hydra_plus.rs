@@ -262,7 +262,7 @@ pub fn render(width: f32, window: &mut Window, cx: &App) -> AnyElement {
         ];
         if own_sound.is_some() {
             buttons.push(
-                button(DEFAULT_SOUND_ID, tr("custom_theme.default_sound"))
+                button(DEFAULT_SOUND_ID, tr("custom_theme.use_default_sound"))
                     .on_click(Handler::new(|_, cx| custom_theme::set_sound(None, cx)))
                     .render(window),
             );

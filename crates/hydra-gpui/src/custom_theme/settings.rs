@@ -501,13 +501,14 @@ impl Render for CustomTheme {
         };
         let number = |text: String| div().w(px(34.)).flex_none().text_size(px(12.)).child(text);
         let choose = || {
-            mini(
-                "custom-theme-picture",
-                "file-directory",
-                tr("custom_theme.choose_picture"),
-                act(|p, cx| p.pick(Slot::Picture, cx)),
-            )
+            let pick = act(|p, cx| p.pick(Slot::Picture, cx));
+            button("custom-theme-picture", ButtonTheme::Outline)
+                .small(true)
+                .glyph("file-directory", 14.)
+                .label(tr("custom_theme.choose_picture"))
+                .on_click(move |_, window, cx| pick(window, cx))
         };
+        let pick_sound = act(|p, cx| p.pick(Slot::Sound, cx));
         let picture = match &look.picture {
             None => bar()
                 .child(lead("image"))
@@ -600,7 +601,7 @@ impl Render for CustomTheme {
                                 .child(choose())
                                 .child(mini(
                                     "custom-theme-picture-remove",
-                                    "trash",
+                                    "trash-14",
                                     tr("custom_theme.remove"),
                                     act(|p, cx| {
                                         p.small = None;
@@ -617,6 +618,8 @@ impl Render for CustomTheme {
             None => tr("custom_theme.default_sound"),
         };
         let sound = bar()
+            .flex_wrap()
+            .py(px(4.))
             .child(mini(
                 "custom-theme-play",
                 "play-fill",
@@ -629,13 +632,13 @@ impl Render for CustomTheme {
                     )
                 }),
             ))
-            .child(name(sound_name))
+            .child(name(sound_name).min_w(px(90.)))
             .child(glyph("unmute"))
             .child(slider(
                 "custom-theme-volume",
                 &self.volume,
                 look.volume as f32 / 100.0,
-                72.,
+                56.,
                 slide(|look, at| look.volume = (at * 100.0).round() as u32),
             ))
             .child(number(format!("{}%", look.volume)))
@@ -645,16 +648,17 @@ impl Render for CustomTheme {
                 look.volume != VOLUME,
                 |p, cx| p.change(|look| look.volume = VOLUME, cx),
             ))
-            .child(mini(
-                "custom-theme-sound",
-                "file-directory",
-                tr("custom_theme.choose_sound"),
-                act(|p, cx| p.pick(Slot::Sound, cx)),
-            ))
+            .child(
+                button("custom-theme-sound", ButtonTheme::Outline)
+                    .small(true)
+                    .glyph("file-directory", 14.)
+                    .label(tr("custom_theme.choose_sound"))
+                    .on_click(move |_, window, cx| pick_sound(window, cx)),
+            )
             .when(look.sound.is_some(), |d| {
                 d.child(mini(
                     "custom-theme-sound-remove",
-                    "trash",
+                    "trash-14",
                     tr("custom_theme.remove"),
                     act(|p, cx| p.change(|look| look.sound = None, cx)),
                 ))

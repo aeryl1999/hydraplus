@@ -335,10 +335,10 @@ pub fn on_executable_bound(key: &str, game: &Map<String, Value>) {
             return;
         }
     }
-    let (Some(desktop), Some(assets_root), Ok(executable)) = (
+    let (Some(desktop), Some(assets_root), Some(executable)) = (
         output_dir(Location::Desktop),
         hydra_db::paths::native_user_data().map(|d| d.join("Assets")),
-        std::env::current_exe(),
+        hydra_core::self_update::program(),
     ) else {
         return;
     };
