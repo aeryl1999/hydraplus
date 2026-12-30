@@ -4,22 +4,23 @@
 //!
 //! A still picture (picked, dropped on the preview, or a static SteamGridDB
 //! tile) goes through the crop (`components::image_crop`) at the tab's output
-//! size; animated ones are applied as they are. Custom games aren't
-//! supported here yet.
+//! size; animated ones are applied as they are. A custom game has no
+//! catalogue entry, so its artwork is searched by a title the user can change.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, ExternalPaths, FontWeight, InteractiveElement, IntoElement,
-    MotionDurationExt, ObjectFit, PaintQuad, ParentElement, Pixels, RenderImage, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img,
-    millis, point, prelude::*, px, svg,
+    AnyElement, App, AppContext, Bounds, Entity, ExternalPaths, FontWeight, InteractiveElement,
+    IntoElement, MotionDurationExt, ObjectFit, PaintQuad, ParentElement, Pixels, RenderImage,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, canvas,
+    div, img, millis, point, prelude::*, px, svg,
 };
+use gpui_elements::editable_text::{EditableTextState, TextChanged};
 use hydra_core::artwork::{self, ArtworkItem, AssetChange};
 use hydra_db::keys;
 use hydra_media::images::{self, Loader, Source};
@@ -28,6 +29,7 @@ use serde_json::{Map, Value};
 use crate::anim_image::Picture;
 use crate::app::{self, tr};
 use crate::assets::icon;
+use crate::components::text_field::{FieldTheme, text_field, text_state};
 use crate::components::{ButtonTheme, button, image_crop, toast};
 use crate::theme::{self, Tween, ease, ease_in_out, hex, white};
 use crate::ui_thread;
@@ -60,9 +62,46 @@ enum TileImage {
     Failed,
 }
 
+/// The title a custom game's artwork is searched by.
+struct TitleSearch {
+    field: Entity<EditableTextState>,
+    searched: String,
+    pending: Option<gpui::Task<()>>,
+    _sub: gpui::Subscription,
+}
+
+const SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl TitleSearch {
+    fn new(title: &str, cx: &mut gpui::Context<Self>) -> Self {
+        let field = text_state(cx);
+        field.update(cx, |field, cx| field.emplace(title, cx));
+        let sub = cx.subscribe(&field, |this: &mut Self, _, _: &TextChanged, cx| {
+            // a new keystroke drops the search it replaces
+            this.pending = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+                let _ = this.update(cx, |this, cx| {
+                    let title = this.field.read(cx).as_str().trim().to_string();
+                    if title != this.searched {
+                        this.searched = title;
+                        cx.defer(reload);
+                    }
+                });
+            }));
+        });
+        Self {
+            field,
+            searched: title.trim().to_string(),
+            pending: None,
+            _sub: sub,
+        }
+    }
+}
+
 struct State {
     shop: String,
     object_id: String,
+    search: Option<Entity<TitleSearch>>,
     tab: &'static str,
     items: Vec<ArtworkItem>,
     page: usize,
@@ -107,6 +146,7 @@ impl Default for State {
         Self {
             shop: String::new(),
             object_id: String::new(),
+            search: None,
             tab: "icon",
             items: Vec::new(),
             page: 0,
@@ -146,6 +186,7 @@ thread_local! {
 static GRID_REQUEST: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_REQUEST: AtomicU64 = AtomicU64::new(0);
 static PREFETCH_GENERATION: AtomicU64 = AtomicU64::new(0);
+static DECODED_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
@@ -176,6 +217,21 @@ fn subscriber(cx: &App) -> bool {
     app::session(cx).read(cx).has_subscription && signed_in()
 }
 
+/// Whether a change goes to the account from here. A custom game's artwork
+/// goes with the game (`services::custom_games`).
+fn uploads(shop: &str, cx: &App) -> bool {
+    shop != "custom" && subscriber(cx)
+}
+
+/// A custom game's artwork is searched by title, which needs Hydra Cloud.
+fn has_steamgriddb(shop: &str, cx: &App) -> bool {
+    if shop == "custom" {
+        subscriber(cx)
+    } else {
+        signed_in()
+    }
+}
+
 fn refresh(cx: &mut App) {
     cx.refresh_windows();
 }
@@ -192,6 +248,13 @@ fn opened(shop: &str, object_id: &str, cx: &mut App) {
     });
     let custom = shop == "custom";
     let game = game_record(shop, object_id);
+    let search = custom.then(|| {
+        let title = game
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        cx.new(|cx| TitleSearch::new(title, cx))
+    });
     let text = |m: &Map<String, Value>, k: &str| {
         m.get(k)
             .and_then(Value::as_str)
@@ -213,8 +276,11 @@ fn opened(shop: &str, object_id: &str, cx: &mut App) {
         pick(&["libraryHeroImageUrl"]),
         pick(&["coverImageUrl", "libraryImageUrl", "iconUrl"]),
     ];
+    // a custom game has no artwork under the user's own
+    let defaults = if custom { Default::default() } else { defaults };
     let launchbox_warning = shop == "launchbox" && !app::preference("classicsUseHeroLayout");
     with(|s| {
+        s.search = search;
         s.defaults = defaults;
         s.classics_warning = launchbox_warning;
     });
@@ -279,11 +345,15 @@ fn refresh_preview(cx: &mut App) {
     let db = app::db();
     let game = game_record(&shop, &object_id);
     let (url_field, _) = artwork::manual_fields(tab);
-    let custom_url = game
-        .get(url_field)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let custom_url = if shop == "custom" {
+        let selection = artwork::selection(&db, &shop, &object_id);
+        artwork::custom_game_url(&game, selection.as_ref(), tab)
+    } else {
+        game.get(url_field)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let selected = artwork::selected_id(&db, &shop, &object_id, tab);
     let has_custom = custom_url.is_some() || selected.is_some();
     // The picked SteamGridDB artwork shows like the library composes it.
@@ -355,7 +425,10 @@ fn reload(cx: &mut App) {
         }
         s.scroll = ScrollHandle::new();
     });
-    if !signed_in() || with(|s| s.shop == "custom") {
+    let (shop, search) = with(|s| (s.shop.clone(), s.search.clone()));
+    let no_title = search.is_some_and(|search| search.read(cx).searched.is_empty());
+    if no_title || !has_steamgriddb(&shop, cx) {
+        with(|s| s.has_more = false);
         refresh(cx);
         return;
     }
@@ -393,11 +466,15 @@ fn load_page(page: usize, cx: &mut App) {
         }
         (s.shop.clone(), s.object_id.clone(), s.tab)
     });
+    let title = with(|s| s.search.clone()).map(|search| search.read(cx).searched.clone());
     let request = GRID_REQUEST.load(Ordering::Relaxed);
     refresh(cx);
     ui_thread::spawn(
         "artwork-page",
-        move || artwork::fetch_page(&api, &shop, &object_id, tab, page),
+        move || match title {
+            Some(title) => artwork::fetch_title_page(&api, &title, tab, page),
+            None => artwork::fetch_page(&api, &shop, &object_id, tab, page),
+        },
         move |result, cx| {
             if GRID_REQUEST.load(Ordering::Relaxed) != request {
                 return;
@@ -452,6 +529,7 @@ fn load_tile_images(request: u64) {
         }
         jobs
     });
+    let jobs = without_decoding(jobs, &shop, &object_id, tab);
     fetch_thumbnails(
         jobs,
         ThumbnailBatch::Grid(request),
@@ -491,14 +569,17 @@ fn load_tile_images(request: u64) {
 #[derive(Clone, Copy)]
 enum ThumbnailBatch {
     Grid(u64),
-    Prefetch(u64),
+    Download(u64),
+    Decode(u64),
 }
 
 impl ThumbnailBatch {
     fn is_current(self) -> bool {
         match self {
             Self::Grid(request) => GRID_REQUEST.load(Ordering::Relaxed) == request,
-            Self::Prefetch(generation) => PREFETCH_GENERATION.load(Ordering::Relaxed) == generation,
+            Self::Download(generation) | Self::Decode(generation) => {
+                PREFETCH_GENERATION.load(Ordering::Relaxed) == generation
+            }
         }
     }
 }
@@ -535,20 +616,29 @@ fn fetch_thumbnails(
             if !batch.is_current() {
                 return;
             }
-            let image = images::fetch(http, &Source::Url(url))
-                .filter(|_| batch.is_current())
-                .and_then(|bytes| images::open_bytes(&bytes))
-                .map(|image| {
-                    let image = if image.width() > width {
-                        image.resize(width, u32::MAX, ::image::imageops::FilterType::CatmullRom)
-                    } else {
-                        image
-                    };
-                    crate::images::render_image(image.into_rgba8())
+            let image = images::fetch_original(http, &Source::Url(url))
+                .filter(|_| batch.is_current() && !matches!(batch, ThumbnailBatch::Download(_)))
+                .and_then(|original| {
+                    crate::images::render_processed(&original, move |image| {
+                        let image = if image.width() > width {
+                            hydra_anim::resize::resize(
+                                &image,
+                                width,
+                                u32::MAX,
+                                ::image::imageops::FilterType::CatmullRom,
+                            )
+                        } else {
+                            image
+                        };
+                        image.into_rgba8()
+                    })
                 });
             ui_thread::invoke(move |cx| {
                 if !batch.is_current() {
                     return;
+                }
+                if let Some(image) = &image {
+                    crate::images::upload_ahead(image, crate::shell::main_window, cx);
                 }
                 each(id, image, cx);
                 if remaining.fetch_sub(1, Ordering::Relaxed) == 1
@@ -560,7 +650,7 @@ fn fetch_thumbnails(
         };
         match batch {
             ThumbnailBatch::Grid(_) => loader.run_first(job),
-            ThumbnailBatch::Prefetch(_) => loader.run(job),
+            ThumbnailBatch::Download(_) | ThumbnailBatch::Decode(_) => loader.run(job),
         }
     }
 }
@@ -585,6 +675,8 @@ struct Section {
     has_more: bool,
     stale: bool,
     images: HashMap<i64, Arc<RenderImage>>,
+    downloaded: HashSet<i64>,
+    decoding: HashSet<i64>,
 }
 
 /// The tabs, in their order.
@@ -689,6 +781,8 @@ fn prefetch_tab(index: usize, generation: u64) {
                             has_more: page.has_more,
                             stale: page.stale,
                             images: HashMap::new(),
+                            downloaded: HashSet::new(),
+                            decoding: HashSet::new(),
                         },
                     );
                     true
@@ -697,52 +791,130 @@ fn prefetch_tab(index: usize, generation: u64) {
                     return;
                 }
                 let started = Instant::now();
-                let wanted = jobs.len();
+                let count = jobs.len();
                 fetch_thumbnails(
                     jobs,
-                    ThumbnailBatch::Prefetch(generation),
-                    move |id, image, cx| {
-                        let Some(image) = image else { return };
-                        let game = PREFETCH.with(|p| {
-                            let mut p = p.borrow_mut();
-                            p.sections.get_mut(tab)?.images.insert(id, image.clone());
-                            Some((p.shop.clone(), p.object_id.clone()))
+                    ThumbnailBatch::Download(generation),
+                    move |id, _, _| {
+                        PREFETCH.with(|p| {
+                            if let Some(section) = p.borrow_mut().sections.get_mut(tab) {
+                                section.downloaded.insert(id);
+                            }
                         });
-                        // the tab is open on it already: the tile fills in
-                        let shown = game.is_some_and(|(shop, object_id)| {
-                            with(|s| {
-                                let open =
-                                    s.shop == shop && s.object_id == object_id && s.tab == tab;
-                                let waiting =
-                                    matches!(s.images.get(&id), Some(TileImage::Loading) | None);
-                                open && waiting && {
-                                    s.images.insert(id, TileImage::Ready(image, Instant::now()));
-                                    true
-                                }
-                            })
-                        });
-                        if shown {
-                            refresh(cx);
+                        if DECODED_GENERATION.load(Ordering::Relaxed) == generation {
+                            decode_downloaded(tab, generation);
                         }
                     },
                     move |_| {
-                        let ready = PREFETCH.with(|p| {
-                            let p = p.borrow();
-                            (PREFETCH_GENERATION.load(Ordering::Relaxed) == generation)
-                                .then(|| p.sections.get(tab).map_or(0, |s| s.images.len()))
-                        });
-                        if let Some(ready) = ready {
-                            log::info!(
-                                "artwork prefetch: {tab}, {ready}/{wanted} thumbnails in {} ms",
-                                started.elapsed().as_millis()
-                            );
-                        }
+                        log::info!(
+                            "artwork prefetch: {tab}, {count} thumbnails in {} ms",
+                            started.elapsed().as_millis()
+                        );
                         prefetch_tab(index + 1, generation)
                     },
                 );
             },
         )
     });
+}
+
+pub(super) fn decode_prefetched(shop: &str, object_id: &str) {
+    let is_prefetched = PREFETCH.with(|p| {
+        let p = p.borrow();
+        p.shop == shop && p.object_id == object_id
+    });
+    if !is_prefetched {
+        return;
+    }
+    let generation = PREFETCH_GENERATION.load(Ordering::Relaxed);
+    if DECODED_GENERATION.swap(generation, Ordering::Relaxed) == generation {
+        return;
+    }
+    for tab in TABS {
+        decode_downloaded(tab, generation);
+    }
+}
+
+fn decode_downloaded(tab: &'static str, generation: u64) {
+    let jobs = PREFETCH.with(|p| {
+        let mut p = p.borrow_mut();
+        let p = &mut *p;
+        let section = p.sections.get_mut(tab)?;
+        let downloaded = std::mem::take(&mut section.downloaded);
+        let mut jobs = Vec::new();
+        for item in &section.items {
+            if !downloaded.contains(&item.id)
+                || section.images.contains_key(&item.id)
+                || has_tile(&p.shop, &p.object_id, tab, item.id)
+            {
+                continue;
+            }
+            section.decoding.insert(item.id);
+            jobs.push((item.id, item.display_source().to_string()));
+        }
+        Some(jobs)
+    });
+    let Some(jobs) = jobs.filter(|jobs| !jobs.is_empty()) else {
+        return;
+    };
+    fetch_thumbnails(
+        jobs,
+        ThumbnailBatch::Decode(generation),
+        move |id, image, cx| {
+            let game = PREFETCH.with(|p| {
+                let mut p = p.borrow_mut();
+                let section = p.sections.get_mut(tab)?;
+                section.decoding.remove(&id);
+                if let Some(image) = &image {
+                    section.images.insert(id, image.clone());
+                }
+                Some((p.shop.clone(), p.object_id.clone()))
+            });
+            // the tab is open on it already: the tile fills in
+            let shown = game.is_some_and(|(shop, object_id)| {
+                with(|s| {
+                    let open = s.shop == shop && s.object_id == object_id && s.tab == tab;
+                    let waiting = matches!(s.images.get(&id), Some(TileImage::Loading));
+                    open && waiting && {
+                        let tile = match image {
+                            Some(image) => TileImage::Ready(image, Instant::now()),
+                            None => TileImage::Failed,
+                        };
+                        s.images.insert(id, tile);
+                        true
+                    }
+                })
+            });
+            if shown {
+                refresh(cx);
+            }
+        },
+        |_| {},
+    );
+}
+
+fn has_tile(shop: &str, object_id: &str, tab: &str, id: i64) -> bool {
+    with(|s| {
+        s.shop == shop && s.object_id == object_id && s.tab == tab && s.images.contains_key(&id)
+    })
+}
+
+fn without_decoding(
+    jobs: Vec<(i64, String)>,
+    shop: &str,
+    object_id: &str,
+    tab: &str,
+) -> Vec<(i64, String)> {
+    PREFETCH.with(|p| {
+        let p = p.borrow();
+        let section = p
+            .sections
+            .get(tab)
+            .filter(|_| p.shop == shop && p.object_id == object_id);
+        jobs.into_iter()
+            .filter(|(id, _)| section.is_none_or(|section| !section.decoding.contains(id)))
+            .collect()
+    })
 }
 
 /// The open tab's prefetched page 0, if it is there.
@@ -757,6 +929,8 @@ fn prefetched_section(shop: &str, object_id: &str, tab: &str) -> Option<Section>
             has_more: s.has_more,
             stale: s.stale,
             images: s.images.clone(),
+            downloaded: HashSet::new(),
+            decoding: HashSet::new(),
         })
     })
 }
@@ -846,7 +1020,7 @@ fn restore_default(cx: &mut App) {
         },
     );
     artwork::set_selection(&db, &shop, &object_id, tab, None);
-    if subscriber(cx) {
+    if uploads(&shop, cx) {
         let api = app::api();
         std::thread::spawn(move || artwork::delete_cloud(&api, &shop, &object_id, tab));
     }
@@ -1069,7 +1243,7 @@ fn apply_file(
             artwork_id,
         },
     );
-    if subscriber(cx) {
+    if uploads(&shop, cx) {
         let api = app::api();
         std::thread::spawn(move || {
             let http = hydra_store::http_client();
@@ -1111,7 +1285,7 @@ fn tile_clicked(id: i64, cx: &mut App) {
     if item.is_animated() {
         let db = app::db();
         artwork::set_selection(&db, &shop, &object_id, tab, Some((&url, item.id)));
-        if subscriber(cx) {
+        if uploads(&shop, cx) {
             let api = app::api();
             let url = url.clone();
             std::thread::spawn(move || {
@@ -1948,7 +2122,7 @@ pub(crate) fn panel(
         );
     }
     // the artwork section: margin-top 8px, gap 12px
-    if !custom && signed_in {
+    if has_steamgriddb(shop, cx) {
         let mut section = div().pt(px(8.)).flex().flex_col().gap(px(12.)).child(
             div()
                 .flex()
@@ -1972,6 +2146,14 @@ pub(crate) fn panel(
                     )
                 }),
         );
+        if let Some(search) = with(|s| s.search.clone()) {
+            section = section.child(text_field(
+                "asset-title-search",
+                &search.read(cx).field,
+                t("sidebar.steamgriddb_search_placeholder"),
+                FieldTheme::Primary,
+            ));
+        }
         // the stale cache's hint
         if snap.stale {
             section = section.child(

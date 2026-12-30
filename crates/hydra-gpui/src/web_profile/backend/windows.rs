@@ -11,7 +11,8 @@ use webview2_com::{
     CreateCoreWebView2CompositionControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler,
     ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, take_pwstr,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, POINT, RECT};
 use windows::Win32::Globalization::{
@@ -75,6 +76,8 @@ struct State {
     script: String,
     origin: String,
     loaded: bool,
+    blank: bool,
+    resting: bool,
     shown: bool,
     focused: bool,
     frame: Bounds<Pixels>,
@@ -101,7 +104,58 @@ fn webview() -> Option<ICoreWebView2> {
     with(|s| s.page.as_ref().map(|page| page.webview.clone()))
 }
 
+fn set_memory_target(webview: &ICoreWebView2, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
+    if let Ok(webview) = webview.cast::<ICoreWebView2_19>() {
+        let _ = unsafe { webview.SetMemoryUsageTargetLevel(level) };
+    }
+}
+
+fn resume(webview: &ICoreWebView2) {
+    if let Ok(webview) = webview.cast::<ICoreWebView2_3>() {
+        let _ = unsafe { webview.Resume() };
+    }
+}
+
+fn rest() {
+    let webview = with(|s| {
+        if !s.blank || s.shown || s.resting {
+            return None;
+        }
+        let webview = s.page.as_ref()?.webview.clone();
+        s.resting = true;
+        Some(webview)
+    });
+    let Some(webview) = webview else {
+        return;
+    };
+    set_memory_target(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+    let Ok(suspending) = webview.cast::<ICoreWebView2_3>() else {
+        return;
+    };
+    let suspended = TrySuspendCompletedHandler::create(Box::new(move |_, _| {
+        if !with(|s| s.resting) {
+            resume(&webview);
+        }
+        Ok(())
+    }));
+    let _ = unsafe { suspending.TrySuspend(&suspended) };
+}
+
+fn wake() {
+    let webview = with(|s| {
+        std::mem::take(&mut s.resting)
+            .then(|| s.page.as_ref().map(|page| page.webview.clone()))
+            .flatten()
+    });
+    if let Some(webview) = webview {
+        resume(&webview);
+        set_memory_target(&webview, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    }
+}
+
 fn navigate(webview: &ICoreWebView2, url: &str) {
+    wake();
+    with(|s| s.blank = url == "about:blank");
     if let Err(error) = unsafe { webview.Navigate(&HSTRING::from(url)) } {
         log::error!("web profile navigate: {error}");
     }
@@ -125,6 +179,7 @@ pub fn evaluate(script: &str) {
     let Some(webview) = webview() else {
         return;
     };
+    wake();
     let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
     if let Err(error) = unsafe { webview.ExecuteScript(&HSTRING::from(script), &done) } {
         log::error!("web profile script: {error}");
@@ -285,7 +340,17 @@ fn add_handlers(
             &mut token,
         )?;
         webview.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(|_, _| {
+            &NavigationCompletedEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    if has_failed(&args)? {
+                        super::load_failed();
+                    }
+                    let mut success = windows::core::BOOL::default();
+                    args.IsSuccess(&mut success)?;
+                    if success.as_bool() {
+                        crate::ui_thread::invoke(|_| rest());
+                    }
+                }
                 if !with(|s| std::mem::replace(&mut s.loaded, true)) {
                     super::request_redraw();
                 }
@@ -293,8 +358,53 @@ fn add_handlers(
             })),
             &mut token,
         )?;
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                        crate::ui_thread::invoke(|_| forget_page());
+                        super::load_failed();
+                    }
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => super::load_failed(),
+                    _ => {}
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
     }
     Ok(())
+}
+
+fn has_failed(args: &ICoreWebView2NavigationCompletedEventArgs) -> windows::core::Result<bool> {
+    let mut success = windows::core::BOOL::default();
+    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+    unsafe {
+        args.IsSuccess(&mut success)?;
+        args.WebErrorStatus(&mut status)?;
+    }
+    let superseded = status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+        || status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED;
+    Ok(!success.as_bool() && !superseded)
+}
+
+fn forget_page() {
+    let (page, portal) = with(|s| {
+        s.loaded = false;
+        s.resting = false;
+        s.focused = false;
+        s.placed = None;
+        (s.page.take(), s.portal.take())
+    });
+    if let Some(portal) = portal {
+        portal.remove();
+    }
+    drop(page);
 }
 
 fn attach(composition: ICoreWebView2CompositionController) -> windows::core::Result<()> {
@@ -310,6 +420,21 @@ fn attach(composition: ICoreWebView2CompositionController) -> windows::core::Res
         let settings = webview.Settings()?;
         settings.SetAreDevToolsEnabled(cfg!(debug_assertions))?;
         settings.SetIsStatusBarEnabled(false)?;
+        settings.SetIsZoomControlEnabled(false)?;
+        settings.SetIsBuiltInErrorPageEnabled(false)?;
+        if let Ok(settings) = settings.cast::<ICoreWebView2Settings3>() {
+            settings.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        }
+        if let Ok(settings) = settings.cast::<ICoreWebView2Settings4>() {
+            settings.SetIsGeneralAutofillEnabled(false)?;
+            settings.SetIsPasswordAutosaveEnabled(false)?;
+        }
+        if let Ok(settings) = settings.cast::<ICoreWebView2Settings5>() {
+            settings.SetIsPinchZoomEnabled(false)?;
+        }
+        if let Ok(settings) = settings.cast::<ICoreWebView2Settings6>() {
+            settings.SetIsSwipeNavigationEnabled(false)?;
+        }
         controller.SetIsVisible(false)?;
     }
     add_handlers(&composition, &webview)?;
@@ -339,7 +464,7 @@ fn attach(composition: ICoreWebView2CompositionController) -> windows::core::Res
 fn cursor_style(id: u32) -> CursorStyle {
     match id {
         32513 => CursorStyle::IBeam,
-        32649 => CursorStyle::PointingHand,
+        0 | 32649 => CursorStyle::PointingHand,
         32515 => CursorStyle::Crosshair,
         32644 => CursorStyle::ResizeLeftRight,
         32645 => CursorStyle::ResizeUpDown,
@@ -465,6 +590,7 @@ fn make_portal(
 
 pub fn show(_cx: &mut App) {
     with(|s| s.shown = true);
+    wake();
     sync();
 }
 

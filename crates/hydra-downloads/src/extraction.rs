@@ -287,9 +287,10 @@ impl Extraction {
                         delete_archive_file(&self.db, &file);
                     } else if file.exists() {
                         // the UI asks whether to delete the archive
-                        self.manager.emit_event(Event::ArchiveDeletionPrompt(vec![
-                            file.to_string_lossy().into_owned(),
-                        ]));
+                        self.manager.emit_event(Event::ArchiveDeletionPrompt {
+                            game_id: self.id.clone(),
+                            paths: vec![file.to_string_lossy().into_owned()],
+                        });
                     }
                 }
                 if let Some(mut latest) = self.download() {
@@ -442,12 +443,13 @@ impl Extraction {
                         }
                     } else {
                         // the UI asks whether to delete the archives
-                        self.manager.emit_event(Event::ArchiveDeletionPrompt(
-                            leftovers
+                        self.manager.emit_event(Event::ArchiveDeletionPrompt {
+                            game_id: self.id.clone(),
+                            paths: leftovers
                                 .iter()
                                 .map(|p| p.to_string_lossy().into_owned())
                                 .collect(),
-                        ));
+                        });
                     }
                 }
             }
@@ -514,12 +516,13 @@ impl Extraction {
                     layout::put(&self.db, &current);
                 }
                 if !seeding && !delete_pkg && !kept_pkgs.is_empty() {
-                    self.manager.emit_event(Event::ArchiveDeletionPrompt(
-                        kept_pkgs
+                    self.manager.emit_event(Event::ArchiveDeletionPrompt {
+                        game_id: self.id.clone(),
+                        paths: kept_pkgs
                             .iter()
                             .map(|p| p.to_string_lossy().into_owned())
                             .collect(),
-                    ));
+                    });
                 }
                 true
             }

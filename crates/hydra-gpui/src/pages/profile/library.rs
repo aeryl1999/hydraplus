@@ -30,6 +30,7 @@ const PLAYTIME: &str = crate::custom_theme::slot::LIBRARY_GAME_PLAYTIME;
 const COVER_WIDTH_STEP: u32 = 64;
 const COVER_HEIGHT_PER_WIDTH: f32 = 1.5;
 const GRID_POSITION_EPSILON: f32 = 0.5;
+const KEEP_CLOSED_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
     /// The filter triggers' chevron turns, by trigger id.
@@ -64,6 +65,19 @@ struct DecodedCover {
 struct CoverEntry {
     decoded: Option<DecodedCover>,
     loading: bool,
+    drawn: u64,
+    drawn_at_top: Option<u64>,
+}
+
+impl CoverEntry {
+    fn bytes(&self) -> usize {
+        self.decoded.as_ref().map_or(0, |cover| {
+            std::iter::once(&cover.images.0)
+                .chain(cover.images.1.as_ref())
+                .map(|image| crate::images::decoded_bytes(image))
+                .sum()
+        })
+    }
 }
 
 #[derive(Default)]
@@ -73,6 +87,8 @@ pub(super) struct Covers {
     retired: Vec<Arc<RenderImage>>,
     animations: HashMap<(String, u32), CoverAnimation>,
     pinned_top: Rc<Cell<Option<f32>>>,
+    frame: u64,
+    top_frame: Option<u64>,
     /// The ThumbHash placeholders of the cards still waiting for their
     /// cover, by hash (None: the hash didn't decode). Decoded once: a new
     /// image on every draw entered the atlas and left it the next frame, and
@@ -96,6 +112,40 @@ impl Covers {
         if let Some(image) = self.placeholders.remove(hash).flatten() {
             self.retired.push(image);
         }
+    }
+
+    fn begin_frame(&mut self, at_top: bool) {
+        self.frame += 1;
+        if at_top {
+            self.top_frame = Some(self.frame);
+        }
+    }
+
+    pub(super) fn trim(&mut self) {
+        let top_frame = self.top_frame;
+        let first_screens =
+            |entry: &CoverEntry| entry.drawn_at_top.is_some() && entry.drawn_at_top == top_frame;
+        let mut others: Vec<(u64, usize)> = self
+            .images
+            .values()
+            .filter(|entry| entry.decoded.is_some() && !first_screens(entry))
+            .map(|entry| (entry.drawn, entry.bytes()))
+            .collect();
+        others.sort_unstable_by_key(|(drawn, _)| std::cmp::Reverse(*drawn));
+        let mut held = 0;
+        let oldest = others
+            .iter()
+            .take_while(|(_, bytes)| {
+                held += bytes;
+                held <= KEEP_CLOSED_BYTES
+            })
+            .last()
+            .map(|(drawn, _)| *drawn);
+        self.images.retain(|_, entry| {
+            entry.decoded.is_none()
+                || first_screens(entry)
+                || oldest.is_some_and(|oldest| entry.drawn >= oldest)
+        });
     }
 
     pub(super) fn stop_animations(&mut self) {
@@ -140,11 +190,40 @@ fn resolve_source(url: &str) -> String {
     normalized
 }
 
+const STATS_CYCLE_MS: u64 = 7000;
+const STATS_UP_MS: u64 = 3500;
+const STATS_DOWN_MS: u64 = 6501;
+
 /// user-library-game-stats-cycle: the column is up from 50% to 92.86% of
 /// each 7s period, on the wall clock (every card shares the phase).
 pub(super) fn stats_up() -> bool {
     let phase = (app::now_ms().rem_euclid(7000)) as f64 / 7000.0;
     (0.5..0.9286).contains(&phase)
+}
+
+pub(super) fn next_stats_flip() -> std::time::Duration {
+    let at = app::now_ms().rem_euclid(STATS_CYCLE_MS as i64) as u64;
+    let flip = [STATS_UP_MS, STATS_DOWN_MS]
+        .into_iter()
+        .find(|flip| *flip > at)
+        .unwrap_or(STATS_CYCLE_MS + STATS_UP_MS);
+    std::time::Duration::from_millis(flip - at)
+}
+
+/// Marks a game the user added by hand.
+fn custom_pill() -> Div {
+    div()
+        .h(px(24.))
+        .px(px(8.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .bg(black(0.72))
+        .text_size(px(theme::TINY_SIZE))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(hex(theme::MUTED))
+        .child(tr("screenshots.custom_game_tag"))
 }
 
 fn tracks(width: f32) -> usize {
@@ -228,7 +307,12 @@ impl ProfilePage {
             plan.catalogue_url.as_ref().unwrap_or(&plan.url).clone(),
             plan.classics,
         );
+        let (frame, top_frame) = (self.covers.frame, self.covers.top_frame);
         let entry = self.covers.images.entry(key.clone()).or_default();
+        entry.drawn = frame;
+        if top_frame == Some(frame) {
+            entry.drawn_at_top = top_frame;
+        }
         let current = entry
             .decoded
             .as_ref()
@@ -257,19 +341,34 @@ impl ProfilePage {
                     // blur(16px) saturate(1.1), drawn at 1.25x (a small copy
                     // blurred): its middle 80%, so it fits the card and can
                     // round its own corners (the card's clip is square)
-                    let small = img.resize_to_fill(96, 144, image::imageops::FilterType::Triangle);
+                    let small = hydra_anim::resize::resize_to_fill(
+                        &img,
+                        96,
+                        144,
+                        image::imageops::FilterType::Triangle,
+                    );
                     let blurred = image::imageops::blur(&small.to_rgba8(), 6.0);
                     let _ =
                         tx.send(image::imageops::crop_imm(&blurred, 10, 14, 76, 116).to_image());
                 }
                 if !classics && img.width() > width && img.height() > height {
-                    img.resize_to_fill(width, height, image::imageops::FilterType::CatmullRom)
-                        .to_rgba8()
+                    hydra_anim::resize::resize_to_fill(
+                        &img,
+                        width,
+                        height,
+                        image::imageops::FilterType::CatmullRom,
+                    )
+                    .into_rgba8()
                 } else if classics && img.width() > width {
-                    img.resize(width, u32::MAX, image::imageops::FilterType::CatmullRom)
-                        .to_rgba8()
+                    hydra_anim::resize::resize(
+                        &img,
+                        width,
+                        u32::MAX,
+                        image::imageops::FilterType::CatmullRom,
+                    )
+                    .into_rgba8()
                 } else {
-                    img.to_rgba8()
+                    img.into_rgba8()
                 }
             },
             move |image, cx| {
@@ -355,9 +454,17 @@ impl ProfilePage {
         None
     }
 
+    /// Only the owner of a custom game has a page for it.
+    fn can_open(&self, game: &Value) -> bool {
+        self.is_me() || text(game, "shop") != "custom"
+    }
+
     /// The achievements page (with the user) for subscribers' games that
     /// have achievements, else the game page.
     fn open_game(&mut self, game: &Value, cx: &mut Context<Self>) {
+        if !self.can_open(game) {
+            return;
+        }
         let local = self.local_extras();
         if !(self.subscribed() || local) || num(game, "achievementCount") as i64 == 0 {
             cx.emit(crate::nav::NavEvent::Navigate(game_details_path(game)));
@@ -417,7 +524,9 @@ impl ProfilePage {
         );
         // .user-library-game__wrapper: transform scale(1.05) on hover,
         // scale(1.02) while pressed (transition: all ease 0.2s)
-        let hovered = self.hovered_card.as_deref() == Some(key.as_str());
+        let can_open = self.can_open(game);
+        let custom = text(game, "shop") == "custom";
+        let hovered = can_open && self.hovered_card.as_deref() == Some(key.as_str());
         let cover_source = ((autoplay || hovered) && cover.is_some())
             .then(|| {
                 plan.as_ref()
@@ -554,7 +663,7 @@ impl ProfilePage {
         };
         div()
             .id(SharedString::from(format!("profile-card-{key}")))
-            .map(crate::components::focus::keyboard_button)
+            .when(can_open, crate::components::focus::keyboard_button)
             .absolute()
             .left(px(left))
             .top(px(top))
@@ -568,8 +677,10 @@ impl ProfilePage {
             .map(|d| {
                 crate::custom_theme::apply::surface(d, crate::custom_theme::slot::LIBRARY_GAME, 4.)
             })
-            .cursor_pointer()
-            .active(|s| s.opacity(theme::ACTIVE_OPACITY))
+            .when(can_open, |d| {
+                d.cursor_pointer()
+                    .active(|s| s.opacity(theme::ACTIVE_OPACITY))
+            })
             .on_hover(cx.listener(move |page, hovered: &bool, _, cx| {
                 if *hovered {
                     page.hovered_card = Some(hover_key.clone());
@@ -645,6 +756,7 @@ impl ProfilePage {
                     .flex()
                     .items_center()
                     .gap(px(4.))
+                    .when(custom, |d| d.child(custom_pill()))
                     .when(concealed || hidden, |d| {
                         // the hidden game badge's tooltip
                         let owner = format!("profile-game-hidden-{key}");
@@ -1178,6 +1290,7 @@ impl ProfilePage {
         let viewport_height = self.scroll.viewport_height();
         let viewport_h = viewport_height.max(800.0);
         let viewport_y = self.scroll.viewport_top();
+        self.covers.begin_frame(viewport_top <= 0.0);
         let autoplay = self.autoplay_animated && !theme::software_rendering();
         let visible = |section_top: Option<f32>, y: f32| {
             autoplay
@@ -1284,7 +1397,7 @@ impl ProfilePage {
                 .as_ref()
                 .and_then(|st| st.get("libraryCount"))
                 .and_then(Value::as_f64)
-                .map(format_number)
+                .map(|games| format_number(games + self.custom_games_count))
                 .unwrap_or_default();
             column = column
                 .child(Self::section_header(tr("user_profile.library"), count))

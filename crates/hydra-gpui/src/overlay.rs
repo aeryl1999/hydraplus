@@ -9,6 +9,7 @@ use gpui::{
 
 /// Draw order of the window-level layers (higher on top).
 pub mod priority {
+    pub const CONTROLLER_OFFER: usize = 8;
     pub const MODAL: usize = 10;
     /// The game page's hosts, bottom to top:
     /// options (MODAL), the emulation saves' modals, playtime, the

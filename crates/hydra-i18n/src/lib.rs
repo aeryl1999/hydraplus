@@ -15,8 +15,11 @@ use icu_decimal::DecimalFormatter;
 use icu_locale_core::Locale;
 use icu_plurals::{PluralCategory, PluralRules};
 
+use file::{Node, Strings, Text};
+
 pub mod big_picture;
 pub mod date;
+mod file;
 pub mod intl;
 pub mod names;
 
@@ -63,9 +66,21 @@ pub fn language_name(code: &str) -> Option<String> {
     language_names().get(index).cloned().flatten()
 }
 
-/// Flattened `namespace.key` -> string for one language, parsed on first use.
+/// The strings of one language, parsed on first use.
+#[derive(Default)]
 struct Table {
-    strings: HashMap<String, String>,
+    root: Strings,
+    namespaces: HashMap<Text, Strings>,
+}
+
+impl Table {
+    fn get(&self, key: &str) -> Option<&str> {
+        let text = match key.split_once('.') {
+            Some((namespace, key)) => self.namespaces.get(namespace)?.get(key),
+            None => self.root.get(key),
+        };
+        text.map(|text| &**text)
+    }
 }
 
 fn table(code: &str) -> Option<&'static Table> {
@@ -76,7 +91,14 @@ fn table(code: &str) -> Option<&'static Table> {
         let mut table = parse(SOURCES[index].1);
         // The `big_picture` namespace, for the languages Big Picture has a
         // locale file for
-        big_picture::add_format_resources(code, &mut table.strings);
+        table
+            .namespaces
+            .entry("big_picture".into())
+            .or_default()
+            .extend(brand_strings(
+                "big_picture",
+                big_picture::format_resources(code).into_iter(),
+            ));
         table
     }))
 }
@@ -104,37 +126,42 @@ const ABOUT_HYDRA: [&str; 12] = [
     "settings.steam_account_already_linked",
 ];
 
-fn brand_key(key: &str, text: &str) -> String {
-    if ABOUT_HYDRA.contains(&key) {
-        text.to_string()
+fn brand_key(key: &str, text: Text) -> Text {
+    if !text.contains("Hydra") || ABOUT_HYDRA.contains(&key) {
+        text
     } else {
-        brand(text)
+        brand(&text).into()
     }
 }
 
-fn parse(json: &str) -> Table {
-    let mut strings = HashMap::new();
-    let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-    if let Some(namespaces) = value.as_object() {
-        for (ns, keys) in namespaces {
-            // Top-level strings such as "language_name"
-            if let Some(text) = keys.as_str() {
-                strings.insert(ns.clone(), brand(text));
-                continue;
+fn brand_strings(
+    namespace: &str,
+    strings: impl Iterator<Item = (Text, Text)>,
+) -> impl Iterator<Item = (Text, Text)> {
+    strings.map(move |(key, text)| {
+        let text = if text.contains("Hydra") {
+            brand_key(&format!("{namespace}.{key}"), text)
+        } else {
+            text
+        };
+        (key, text)
+    })
+}
+
+fn parse(json: &'static str) -> Table {
+    let mut table = Table::default();
+    for (key, node) in Node::parse(json).fields() {
+        match node {
+            Node::Text(text) => {
+                table.root.insert(key, brand_key("", text));
             }
-            let Some(keys) = keys.as_object() else {
-                continue;
-            };
-            for (key, text) in keys {
-                if let Some(text) = text.as_str() {
-                    let key = format!("{ns}.{key}");
-                    let text = brand_key(&key, text);
-                    strings.insert(key, text);
-                }
+            node => {
+                let strings = brand_strings(&key, node.texts()).collect();
+                table.namespaces.insert(key, strings);
             }
         }
     }
-    Table { strings }
+    table
 }
 
 /// i18next's `formatLanguageCode`: `pt-br` -> `pt-BR`, `EN` -> `en`.
@@ -339,10 +366,10 @@ impl I18n {
                 }
             }
             while let Some(candidate) = candidates.pop() {
-                if let Some(text) = table.strings.get(&candidate)
+                if let Some(text) = table.get(&candidate)
                     && !text.is_empty()
                 {
-                    return Some(text.clone());
+                    return Some(text.to_string());
                 }
             }
         }
@@ -573,7 +600,40 @@ pub fn spans_to_markdown(spans: &[Span]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::brand;
+    use super::*;
+
+    #[test]
+    fn a_table_has_every_string_of_its_file() {
+        for (code, json) in SOURCES {
+            let table = table(code).unwrap();
+            let file: serde_json::Value = serde_json::from_str(json).unwrap();
+            let mut count = 0;
+            for (namespace, keys) in file.as_object().unwrap() {
+                assert!(!namespace.contains('.'));
+                if let Some(text) = keys.as_str() {
+                    assert_eq!(table.get(namespace), Some(&*brand(text)));
+                    continue;
+                }
+                for (key, text) in keys.as_object().unwrap() {
+                    let Some(text) = text.as_str() else {
+                        continue;
+                    };
+                    count += 1;
+                    if namespace != "big_picture" {
+                        let key = format!("{namespace}.{key}");
+                        assert_eq!(
+                            table.get(&key),
+                            Some(&*brand_key(&key, text.to_string().into()))
+                        );
+                    }
+                }
+            }
+            let parsed: usize = parse(json).namespaces.values().map(HashMap::len).sum();
+            assert_eq!(parsed, count, "{code}");
+        }
+        assert_eq!(table("en").unwrap().get("no_such_namespace.key"), None);
+        assert_eq!(table("en").unwrap().get("no_such_key"), None);
+    }
 
     #[test]
     fn hydra_reads_hydra_plus_once() {
@@ -587,16 +647,16 @@ mod tests {
         let json = r#"{"chat_window":{"official_subtitle":"From the Hydra team","x":"Hydra"}}"#;
         let table = super::parse(json);
         assert_eq!(
-            table.strings["chat_window.official_subtitle"],
+            table.get("chat_window.official_subtitle").unwrap(),
             "From the Hydra team"
         );
-        assert_eq!(table.strings["chat_window.x"], "Hydra+");
+        assert_eq!(table.get("chat_window.x").unwrap(), "Hydra+");
         for key in [
             "friends_window.official_name",
             "chat_window.official_read_only",
             "chat_window.official_empty_description",
         ] {
-            let text = &super::table("en").unwrap().strings[key];
+            let text = super::table("en").unwrap().get(key).unwrap();
             assert!(text.contains("Hydra") && !text.contains("Hydra+"), "{key}");
         }
     }
@@ -604,10 +664,9 @@ mod tests {
     #[test]
     fn update_texts_match_in_english_and_portuguese() {
         let texts = |code| {
-            let strings = &super::table(code).unwrap().strings;
+            let strings = &super::table(code).unwrap().namespaces["updates"];
             let mut found: Vec<_> = strings
                 .iter()
-                .filter(|(key, _)| key.starts_with("updates."))
                 .map(|(key, text)| {
                     assert!(!text.trim().is_empty(), "{code} {key}");
                     let mut values: Vec<_> = text
@@ -616,7 +675,7 @@ mod tests {
                         .map(|rest| rest.split("}}").next().unwrap())
                         .collect();
                     values.sort_unstable();
-                    (key.as_str(), values)
+                    (&**key, values)
                 })
                 .collect();
             found.sort_unstable();
@@ -641,9 +700,9 @@ mod properties {
             about in 0..ABOUT_HYDRA.len(),
         ) {
             let text = words.join(" ");
-            prop_assert_eq!(brand_key(ABOUT_HYDRA[about], &text), text.clone());
-            let branded = brand_key("other.key", &text);
-            prop_assert_eq!(brand(&branded), branded.clone());
+            prop_assert_eq!(brand_key(ABOUT_HYDRA[about], text.clone().into()), text.clone());
+            let branded = brand_key("other.key", text.clone().into());
+            prop_assert_eq!(brand(&branded), branded.to_string());
             prop_assert!(!branded.replace("Hydra+", "").contains("Hydra"));
         }
     }

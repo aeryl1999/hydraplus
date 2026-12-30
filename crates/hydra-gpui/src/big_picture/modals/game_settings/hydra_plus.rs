@@ -61,20 +61,16 @@ fn pick(
         let game = game.clone();
         saves::with_location(game.clone(), move |start, cx| {
             update(access, cx, |m, cx| {
-                m.explorer.open(
-                    FileExplorerOptions {
-                        title: tr(title),
-                        initial_path: start.map(|p| p.to_string_lossy().into_owned()),
-                        filters: Vec::new(),
-                        select_directory: folder,
-                        select_file_and_directory: false,
-                        on_select: std::rc::Rc::new(move |path, cx| {
-                            update(access, cx, |m, _| m.explorer.close());
-                            done(game.clone(), PathBuf::from(&*path));
-                        }),
-                    },
-                    cx,
-                )
+                m.explorer.open(FileExplorerOptions {
+                    title: tr(title),
+                    initial_path: start.map(|p| p.to_string_lossy().into_owned()),
+                    select_directory: folder,
+                    on_select: std::rc::Rc::new(move |path, cx| {
+                        update(access, cx, |m, _| m.explorer.close());
+                        done(game.clone(), PathBuf::from(&*path));
+                    }),
+                    ..Default::default()
+                })
             });
         });
     })

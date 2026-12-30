@@ -92,8 +92,6 @@ pub(super) fn game_details_path(game: &Value) -> String {
 
 pub(super) type BoundsCell = Rc<std::cell::Cell<Option<Bounds<Pixels>>>>;
 
-type LibraryPage = Result<(Vec<Value>, Vec<Value>), ApiError>;
-
 fn library_page(
     api: &HydraApi,
     user_id: &str,
@@ -101,35 +99,36 @@ fn library_page(
     platform: Platform,
     sort: Sort,
     local: bool,
-) -> LibraryPage {
+) -> Result<profile::LibraryPage, ApiError> {
     let by_achievements = local && sort == Sort::AchievementCount;
     let server_sort = if by_achievements {
         Sort::Playtime
     } else {
         sort
     };
-    let (mut library, mut pinned) =
-        profile::fetch_library_page(api, user_id, skip, platform, Some(server_sort))?;
+    let mut first = profile::fetch_library_page(api, user_id, skip, platform, Some(server_sort))?;
     if by_achievements {
+        let library = &mut first.library;
         let mut full = library.len() == profile::LIBRARY_PAGE_SIZE;
         while full {
             let skip = library.len();
-            let (next, _) =
-                profile::fetch_library_page(api, user_id, skip, platform, Some(server_sort))?;
+            let next =
+                profile::fetch_library_page(api, user_id, skip, platform, Some(server_sort))?
+                    .library;
             full = next.len() == profile::LIBRARY_PAGE_SIZE;
             library.extend(next);
         }
     }
     if local {
         let db = app::db();
-        local_profile::apply_counts(&db, &mut library);
-        local_profile::apply_counts(&db, &mut pinned);
+        local_profile::apply_counts(&db, &mut first.library);
+        local_profile::apply_counts(&db, &mut first.pinned);
     }
     if by_achievements {
-        local_profile::sort_by_achievements(&mut library);
-        local_profile::sort_by_achievements(&mut pinned);
+        local_profile::sort_by_achievements(&mut first.library);
+        local_profile::sort_by_achievements(&mut first.pinned);
     }
-    Ok((library, pinned))
+    Ok(first)
 }
 
 pub struct ProfilePage {
@@ -153,6 +152,8 @@ pub struct ProfilePage {
     requested_sort: Option<Sort>,
     library: Vec<Value>,
     pinned: Vec<Value>,
+    /// Not in the stats' `libraryCount`.
+    custom_games_count: f64,
     library_page: usize,
     has_more: bool,
     loading_library: bool,
@@ -264,6 +265,7 @@ impl ProfilePage {
             requested_sort: None,
             library: Vec::new(),
             pinned: Vec::new(),
+            custom_games_count: 0.0,
             library_page: 0,
             has_more: true,
             loading_library: false,
@@ -480,11 +482,14 @@ impl ProfilePage {
             let mut last = library::stats_up();
             loop {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(100))
+                    .timer(library::next_stats_flip())
                     .await;
                 let up = library::stats_up();
                 if up != last {
                     last = up;
+                    if cx.update(crate::services::covered::is_main_covered) {
+                        continue;
+                    }
                     if page.update(cx, |_, cx| cx.notify()).is_err() {
                         break;
                     }
@@ -549,11 +554,13 @@ impl ProfilePage {
         self.covers.stop_animations();
         self.lightbox.open_id = None;
         self.lightbox.shown.jump(0.0);
+        self.lightbox.images.clear();
         self.reset_screenshots();
         if !self.user_id.is_empty()
             && Self::signed_in_user_id().as_deref() == Some(self.user_id.as_str())
         {
             self.parked = true;
+            self.covers.trim();
             return;
         }
         self.drop_profile();
@@ -564,6 +571,10 @@ impl ProfilePage {
         self.requested_at = None;
         self.images.clear();
         self.covers = library::Covers::default();
+        self.avatar = None;
+        self.banner = None;
+        self.local_banner = None;
+        self.souvenirs.thumbs.clear();
         self.user_id.clear();
         self.profile = None;
     }
@@ -795,11 +806,12 @@ impl ProfilePage {
                     }
                     page.loaded_sort = Some(sort);
                     match result {
-                        Ok((library, pinned)) => {
-                            page.has_more = library.len() == profile::LIBRARY_PAGE_SIZE
+                        Ok(first) => {
+                            page.has_more = first.library.len() == profile::LIBRARY_PAGE_SIZE
                                 && !(local && sort == Sort::AchievementCount);
-                            page.library = library;
-                            page.pinned = pinned;
+                            page.library = first.library;
+                            page.pinned = first.pinned;
+                            page.custom_games_count = first.custom_games_count;
                         }
                         Err(error) => {
                             log::error!(target: "renderer", "profile library: {error}");
@@ -850,7 +862,7 @@ impl ProfilePage {
                     }
                     page.loading_library = false;
                     match result {
-                        Ok((library, _)) if !library.is_empty() => {
+                        Ok(profile::LibraryPage { library, .. }) if !library.is_empty() => {
                             let existing: HashSet<String> =
                                 page.library.iter().map(|g| text(g, "objectId")).collect();
                             page.has_more = library.len() == profile::LIBRARY_PAGE_SIZE;
@@ -977,8 +989,10 @@ impl ProfilePage {
             (size * app::scale()).ceil() as u32,
             move |image, cx| {
                 let _ = weak.update(cx, |page, cx| {
-                    page.images.insert(key, Some(image));
-                    cx.notify();
+                    if let Some(slot) = page.images.get_mut(&key) {
+                        *slot = Some(image);
+                        cx.notify();
+                    }
                 });
             },
         );
@@ -1160,7 +1174,7 @@ impl ProfilePage {
                                 let is_active = tab == shown;
                                 let cell = self.tab_bounds[i].clone();
                                 div()
-                                    .id(("profile-tab", i))
+                                    .id(SharedString::from(format!("profile-tab-{}", tab.as_str())))
                                     .map(crate::components::focus::keyboard_button)
                                     .relative()
                                     .h_full()

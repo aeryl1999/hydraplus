@@ -15,10 +15,13 @@ pub mod args;
 pub mod batch;
 #[cfg(windows)]
 mod galaxy;
+mod handoff;
 pub mod launcher_status;
 pub mod linux_match;
 pub mod overlay;
 pub mod power_save;
+#[cfg(windows)]
+mod process_snapshot;
 pub mod processes;
 pub mod shortcut;
 pub mod steam_protocol;
@@ -430,11 +433,12 @@ fn ensure_owner_execute(executable: &str) {
     let _ = executable;
 }
 
-/// The Proton and the prefix a Windows executable runs with on Linux.
+/// What a Windows executable runs with on Linux.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Compatibility {
     pub proton_path: Option<PathBuf>,
     pub wine_prefix: Option<PathBuf>,
+    pub proton_log: bool,
 }
 
 fn text<'a>(map: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str> {
@@ -445,8 +449,15 @@ fn flag(map: Option<&Map<String, Value>>, key: &str) -> bool {
     map.and_then(|m| m.get(key)).and_then(Value::as_bool) == Some(true)
 }
 
-/// The game's Proton (its own, else the default one, when valid) and its
-/// effective Wine prefix.
+pub fn proton_log_enabled(
+    game: Option<&Map<String, Value>>,
+    prefs: Option<&Map<String, Value>>,
+) -> bool {
+    flag(prefs, "protonLogEnabled") || flag(game, "protonLogEnabled")
+}
+
+/// The game's Proton (its own, else the default one, when valid), its
+/// effective Wine prefix and whether Proton writes its log.
 pub fn compatibility_context(
     game: Option<&Map<String, Value>>,
     prefs: Option<&Map<String, Value>>,
@@ -465,6 +476,7 @@ pub fn compatibility_context(
     Compatibility {
         proton_path,
         wine_prefix,
+        proton_log: proton_log_enabled(game, prefs),
     }
 }
 
@@ -634,6 +646,7 @@ pub fn launch_game(
     };
     let key = format!("{shop}:{object_id}");
     remember_launch(db, &key, executable, launch_options);
+    handoff::remember_launch(&key);
     // A Steam install's executable goes through Steam
     let steam = (shop == "steam")
         .then(|| {
@@ -773,6 +786,7 @@ pub fn launch_game(
             Some(steam) => Compatibility {
                 proton_path: None,
                 wine_prefix: Some(steam.compatibility_prefix_path.clone()),
+                proton_log: proton_log_enabled(game, prefs),
             },
             None => compatibility_context(game, prefs, object_id),
         };
@@ -868,6 +882,7 @@ fn launch_windows_binary_on_linux(
             launch_options: launch_options.map(str::to_string),
             use_mangohud,
             use_gamemode,
+            proton_log: context.proton_log,
             status_key: Some(key.to_string()),
             preload: overlay.and_then(overlay::Prepared::preload),
             extra_env: overlay::launch_environment(overlay)
@@ -1006,6 +1021,11 @@ pub fn close_game(db: &Db, shop: &str, object_id: &str) {
         && !executable.to_lowercase().ends_with(".cmd")
     {
         targets.insert(0, executable.to_string());
+    }
+    if let Some(program) = watcher::running_program(&key)
+        && !targets.iter().any(|target| same_path(target, &program))
+    {
+        targets.push(program);
     }
     let launched_pid = watcher::launched_pid(&key);
     let linux = cfg!(target_os = "linux");

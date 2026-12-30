@@ -21,9 +21,12 @@ mod chat_window;
 mod clipboard_image;
 mod cloud_save;
 mod components;
+mod controllers;
+mod custom_game_form;
 mod custom_theme;
 mod data;
 mod emulation_saves;
+mod frame_clock;
 mod frames;
 mod friends_window;
 mod frost;
@@ -48,12 +51,14 @@ mod screenshots;
 mod scroll;
 mod search;
 mod services;
+mod shared_frame;
 mod shell;
 mod sidebar;
 mod souvenir_capture;
 mod souvenir_sync;
 mod startup;
 mod theme;
+mod title_suggestions;
 mod titlebar;
 mod ui_thread;
 mod web_profile;
@@ -206,6 +211,7 @@ fn main() {
     services::updates::hand_over();
     services::mem_stats::tune_allocator();
     services::mem_stats::enable_counting();
+    hydra_media::images::when_drained(services::mem_stats::settle_soon);
     let started = Instant::now();
     #[cfg(windows)]
     attach_console();
@@ -333,11 +339,13 @@ fn main() {
             });
             ui_thread::install(cx);
             services::mem_stats::install(cx);
+            services::mem_stats::keep_settled(cx);
             components::toast::install(cx);
             components::gamification::effects::install(cx);
             components::modal::install(cx);
             components::image_crop::install(cx);
             components::dropdown::install(cx);
+            controllers::offer::install(cx);
             components::context_menu::install(cx);
             components::prompt::install(cx);
             library_modals::install(cx);
@@ -381,6 +389,7 @@ fn main() {
                 });
             });
             services::collections::install(cx);
+            controllers::install(cx);
             services::game_menu::init(cx);
             services::features::load(cx);
             app::start_session(cx);
@@ -400,6 +409,7 @@ fn main() {
             }
             // the active custom theme
             custom_theme::init(cx);
+            cx.set_smooth_wheel_scrolling(true);
             cx.bind_keys(
                 gpui_elements::editable_text::actions::default_bindings().as_keybindings(Some(
                     gpui_elements::editable_text::actions::DEFAULT_INPUT_CONTEXT,
@@ -410,6 +420,7 @@ fn main() {
             cx.bind_keys(chat_window::window_key_bindings());
             cx.bind_keys(components::prompt::key_bindings());
             cx.bind_keys(search::key_bindings());
+            cx.bind_keys(title_suggestions::key_bindings());
             cx.bind_keys(emulation_saves::key_bindings());
             cx.bind_keys(components::content_report::key_bindings());
             cx.bind_keys(whats_new::key_bindings());
@@ -509,6 +520,7 @@ fn main() {
                 theme::note_renderer(window, cx);
                 // closing the main window: to the tray, or quit
                 window.on_window_should_close(cx, services::main_window::on_close);
+                controllers::watch_main(window, cx);
                 cx.new(|cx| shell::Shell::new(shared, args, lib_rx, window, cx))
             });
             if let Err(e) = &window {

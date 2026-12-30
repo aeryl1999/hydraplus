@@ -67,25 +67,22 @@ fn pick(
         })
         .unwrap_or_default();
     root.update(cx, |root, cx| {
-        root.pages.settings.file_picker.open(
-            FileExplorerOptions {
-                title,
-                initial_path: initial.map(|p| p.to_string_lossy().into_owned()),
-                filters,
-                select_directory: formats.is_none(),
-                select_file_and_directory: false,
-                on_select: std::rc::Rc::new(move |path, cx| {
-                    if let Some(root) = crate::big_picture::root() {
-                        root.update(cx, |root, cx| {
-                            root.pages.settings.file_picker.close();
-                            cx.notify();
-                        });
-                    }
-                    done(PathBuf::from(&*path), cx);
-                }),
-            },
-            cx,
-        );
+        root.pages.settings.file_picker.open(FileExplorerOptions {
+            title,
+            initial_path: initial.map(|p| p.to_string_lossy().into_owned()),
+            filters,
+            select_directory: formats.is_none(),
+            on_select: std::rc::Rc::new(move |path, cx| {
+                if let Some(root) = crate::big_picture::root() {
+                    root.update(cx, |root, cx| {
+                        root.pages.settings.file_picker.close();
+                        cx.notify();
+                    });
+                }
+                done(PathBuf::from(&*path), cx);
+            }),
+            ..Default::default()
+        });
         cx.notify();
     });
 }

@@ -64,6 +64,35 @@ pub fn running_keys() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How long a launch may take until its game shows up in the watcher.
+const LAUNCH_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The last launch, from any thread.
+static LAUNCHED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn note_launch() {
+    *LAUNCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// The last launch failed or is held: no game is about to show up.
+fn forget_launch() {
+    *LAUNCHED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// A game, an emulator or a port runs.
+pub fn any_running() -> bool {
+    crate::controllers::dev::game()
+        .unwrap_or_else(|| WATCHER.get().is_some_and(|w| !w.running().is_empty()))
+}
+
+/// [`any_running`], or one was launched a moment ago.
+pub fn running_or_starting() -> bool {
+    let launched = LAUNCHED.lock().unwrap_or_else(|e| e.into_inner());
+    any_running()
+        || launched.is_some_and(|at| at.elapsed() < LAUNCH_TIME)
+        || crate::game_launcher::is_open()
+}
+
 /// The running games' keys and session lengths (ms), from any thread
 /// (Big Picture's running games store).
 pub fn running_sessions() -> Vec<(String, u64)> {
@@ -204,6 +233,9 @@ fn on_running(running: Vec<Running>, cx: &mut App) {
         super::main_window::mark_in_tray();
     }
     if changed {
+        // the controllers are the game's while it runs
+        crate::controllers::refresh(cx);
+        crate::controllers::offer::check(cx);
         super::downloads::touch(cx);
         shell::reload_library(cx);
     }
@@ -278,7 +310,7 @@ pub fn play_with(shop: &str, object_id: &str, epic: EpicLaunch, cx: &mut App) {
 pub type EpicLaunchFailed = Box<dyn FnOnce(String, &mut App) + Send + 'static>;
 
 /// play_with whose managed Epic failure goes to `on_epic_failure` instead of
-/// the plain toast.
+/// Big Picture's dialogs while it is open, or the plain toast.
 pub fn play_member(
     shop: &str,
     object_id: &str,
@@ -290,6 +322,7 @@ pub fn play_member(
         super::classics::play(object_id, cx);
         return;
     }
+    note_launch();
     let db = app::db();
     let key = keys::game(shop, object_id);
     let game: Option<Value> = db.get_in(keys::GAMES, &key);
@@ -300,14 +333,22 @@ pub fn play_member(
             .is_some_and(|i| !i.is_null());
     super::steam_import::before_launch(game.as_ref());
     if super::steam_import::play_through_steam(game.as_ref()) {
+        forget_launch();
+        return;
+    }
+    if managed_epic {
+        let id = object_id.to_string();
+        super::epic_prefix::before_launch(
+            object_id,
+            game.as_ref().and_then(Value::as_object),
+            epic,
+            Box::new(move |cx| start_managed_epic(&id, epic, on_epic_failure, cx)),
+            cx,
+        );
         return;
     }
     // the game launcher window
     crate::game_launcher::open(shop, object_id, cx);
-    if managed_epic {
-        play_managed_epic(db, game, object_id, epic, on_epic_failure);
-        return;
-    }
     let executable = game
         .as_ref()
         .and_then(|g| g.get("executablePath"))
@@ -364,7 +405,10 @@ pub fn play_member(
         },
         move |result, cx| match result {
             // held by the cloud save gate (it opened the game page if needed)
-            None => crate::game_launcher::close(cx),
+            None => {
+                forget_launch();
+                crate::game_launcher::close(cx);
+            }
             Some(Ok(hydra_launch::Launch::ExecutableNotFound)) => {
                 crate::game_launcher::close(cx);
                 // a Steam game Steam moved or uninstalled: its executable is found again
@@ -391,13 +435,15 @@ pub fn play_member(
 
 /// A managed Epic install: the launch through Legendary, then the error
 /// toast.
-fn play_managed_epic(
-    db: std::sync::Arc<hydra_db::Db>,
-    game: Option<Value>,
+pub(crate) fn start_managed_epic(
     object_id: &str,
     epic: EpicLaunch,
     on_failure: Option<EpicLaunchFailed>,
+    cx: &mut App,
 ) {
+    crate::game_launcher::open("epic", object_id, cx);
+    let db = app::db();
+    let game: Option<Value> = db.get_in(keys::GAMES, &keys::game("epic", object_id));
     let text = |key: &str| {
         game.as_ref()
             .and_then(|g| g.get(key))
@@ -409,6 +455,8 @@ fn play_managed_epic(
         text("launchOptions"),
     );
     let object_id = object_id.to_string();
+    let failed_id = object_id.clone();
+    let title = text("title").unwrap_or_else(|| object_id.clone());
     ui_thread::spawn(
         "launch-epic-game",
         move || {
@@ -422,7 +470,10 @@ fn play_managed_epic(
                 refresh_running();
             }
             // Hydra's cloud save gate held it
-            Ok(None) => crate::game_launcher::close(cx),
+            Ok(None) => {
+                forget_launch();
+                crate::game_launcher::close(cx);
+            }
             Err(code) => {
                 crate::game_launcher::close(cx);
                 // a conflict, an update, a sign-in or a busy prefix: the toast says what to do
@@ -443,6 +494,9 @@ fn play_managed_epic(
                 }
                 match on_failure {
                     Some(on_failure) => on_failure(code, cx),
+                    None if crate::big_picture::is_open() => {
+                        crate::big_picture::epic_launch_failed(&failed_id, &title, epic, &code, cx)
+                    }
                     None => toast::error(tr(&super::epic_launch::launch_error_key(&code)), cx),
                 }
             }
@@ -475,6 +529,7 @@ pub fn refresh_running() {
 
 /// At quit: every running session closes as if its game had exited.
 pub fn close_all_for_quit(timeout: std::time::Duration) {
+    hydra_emulators::session::save_playtime_on_quit(&app::db());
     if let Some(watcher) = WATCHER.get() {
         watcher.close_all_for_quit(timeout);
     }

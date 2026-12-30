@@ -3,7 +3,10 @@
 //! prefix).
 
 use std::collections::{HashMap, HashSet};
+#[cfg(not(windows))]
+use std::sync::Arc;
 
+#[cfg(any(not(windows), test))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::linux_match::LinuxProcess;
@@ -13,13 +16,15 @@ use crate::linux_match::LinuxProcess;
 #[cfg(target_os = "linux")]
 use hydra_capture::linux_process;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProcessInfo {
     pub pid: u32,
     pub parent_pid: Option<u32>,
     pub name: String,
     pub exe: Option<String>,
     pub cwd: Option<String>,
+    /// When it started, in seconds since the Unix epoch.
+    pub started_at: u64,
     /// Linux: WINEPREFIX, STEAM_COMPAT_DATA_PATH, APPIMAGE and
     /// HYDRA_EPIC_INVOCATION_ID only (linux_process.rs ENV_ALLOWLIST).
     pub environ: HashMap<String, String>,
@@ -40,9 +45,37 @@ impl ProcessInfo {
             .map(String::as_str)
             .filter(|v| !v.is_empty())
     }
+
+    /// The program it runs: the Windows executable of a Wine process, else
+    /// its own.
+    pub fn program(&self) -> Option<&str> {
+        self.pe_executable_path
+            .as_deref()
+            .or(self.exe.as_deref())
+            .filter(|path| !path.is_empty())
+    }
+}
+
+#[cfg(windows)]
+pub use crate::process_snapshot::{next_shared_list, shared_list};
+
+#[cfg(not(windows))]
+pub fn shared_list() -> Arc<[ProcessInfo]> {
+    sysinfo_list().into()
+}
+
+#[cfg(not(windows))]
+pub fn next_shared_list(timeout: std::time::Duration) -> Arc<[ProcessInfo]> {
+    std::thread::sleep(timeout);
+    shared_list()
 }
 
 pub fn list() -> Vec<ProcessInfo> {
+    shared_list().to_vec()
+}
+
+#[cfg(any(not(windows), test))]
+pub(crate) fn sysinfo_list() -> Vec<ProcessInfo> {
     let mut system = match System::new() {
         Ok(system) => system,
         Err(error) => {
@@ -69,6 +102,7 @@ pub fn list() -> Vec<ProcessInfo> {
                 parent_pid: p.parent().map(|pid| pid.as_u32()),
                 exe: p.exe().map(|e| e.to_string_lossy().into_owned()),
                 cwd: p.cwd().map(|c| c.to_string_lossy().into_owned()),
+                started_at: p.start_time(),
                 ..ProcessInfo::default()
             };
             #[cfg(target_os = "linux")]

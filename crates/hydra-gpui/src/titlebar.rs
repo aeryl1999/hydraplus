@@ -71,6 +71,7 @@ pub(crate) fn drag_area(bar: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 
 use crate::assets::icon;
+use crate::controllers;
 use crate::custom_theme::{apply, slot};
 use crate::data::Shared;
 use crate::library::LibraryPage;
@@ -148,6 +149,10 @@ impl TitleBar {
                 }),
             ];
         subs.push(cx.on_focus(&search_focus, window, |_, _, cx| cx.notify()));
+        // the Big Picture button is lit under the controller's offer
+        if let Some(offer) = controllers::offer::entity(cx) {
+            subs.push(cx.observe(&offer, |_, _, cx| cx.notify()));
+        }
         subs.push(cx.on_blur(&search_focus, window, |_, _, cx| cx.notify()));
         crate::search::set_field(search.downgrade(), cx);
         // Only a size or maximize change redraws the bar. Moves fire this
@@ -595,6 +600,12 @@ impl Render for TitleBar {
             .child(
                 text_input("title-bar-search")
                     .state(search.downgrade())
+                    // the text takes the press: the field's own click never comes
+                    .capture_any_mouse_down(
+                        move |ev, _, _| {
+                            if !focused && ev.button == gpui::MouseButton::Left {}
+                        },
+                    )
                     .placeholder(if self.on_library {
                         self.shared.tr("header.search_library")
                     } else {
@@ -687,7 +698,11 @@ impl Render for TitleBar {
                     .text_color(hex(theme::MUTED))
                     .text_size(px(theme::SMALL_SIZE))
                     .whitespace_nowrap()
-                    .opacity(0.6)
+                    .opacity(if controllers::offer::is_open(cx) {
+                        1.
+                    } else {
+                        0.6
+                    })
                     // button.title-bar__big-picture
                     .relative()
                     .map(|d| {
@@ -717,6 +732,12 @@ impl Render for TitleBar {
                             .text_color(hex(theme::MUTED)),
                     )
                     .child(self.shared.tr("sidebar.big_picture"))
+                    // where the controller's offer opens from
+                    .child(
+                        gpui::canvas(|b, _, _| controllers::offer::set_anchor(b), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
                     .on_click(|_, _, cx| crate::big_picture::open(cx)),
             )
             .children(

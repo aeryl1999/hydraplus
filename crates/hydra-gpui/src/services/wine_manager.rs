@@ -599,7 +599,7 @@ fn run(row: &Prefix, action: &Action) -> Result<(), String> {
         Action::Delete => prefix::delete(&target, &state),
         Action::Recreate => prefix::recreate(&target, &mut |at| {
             let object_id = first.key.split_once(':').map(|(_, id)| id);
-            hydra_launch::umu::prepare_prefix(at, proton, object_id, Some(&first.key))
+            hydra_launch::umu::prepare_prefix(at, proton, object_id, Some(&first.key), false)
         }),
         Action::Move(to) => {
             prefix::move_to(&target, to)?;

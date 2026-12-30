@@ -3,17 +3,22 @@
 mod actions;
 mod assets;
 mod content;
+mod custom_details;
+mod custom_notice;
 pub(crate) mod data;
 pub(crate) mod desc_clip;
 mod download_flow;
-mod epic_cloud;
+pub(crate) mod epic_cloud;
 mod epic_details;
 pub(crate) use epic_cloud::available as epic_cloud_available;
 pub(crate) mod epic_install;
-mod epic_launch_ui;
-mod epic_update;
+pub(crate) mod epic_launch_ui;
+pub(crate) mod epic_update;
 pub(crate) mod finished_step;
-pub use download_flow::{BoundsCell, default_downloads_path, download_directory, track_bounds};
+pub use download_flow::{
+    BoundsCell, can_write, default_downloads_path, download_directory, existing_ancestor,
+    rom_folders, track_bounds,
+};
 pub(crate) use epic_update::update_interrupted as epic_update_interrupted;
 pub use options::reveal;
 mod bookmark_video;
@@ -42,9 +47,12 @@ pub(crate) mod rich;
 mod side;
 mod side_achievements;
 pub(crate) mod side_prices;
+pub(crate) mod torrent_files;
 mod torrent_step;
-mod torrent_tree;
+pub(crate) mod torrent_tree;
 mod transfer_ui;
+#[cfg(windows)]
+mod video_thread;
 pub(crate) mod widgets;
 
 /// A modal the game page opens once it is up (the repacks, the options
@@ -520,6 +528,8 @@ pub struct GamePage {
     /// The sponsored prices (side_prices.rs).
     prices: side_prices::Prices,
     hltb: Option<Vec<data::Hltb>>,
+    /// A custom game's IGDB game.
+    custom: custom_details::State,
     /// The viewer is fullscreen, and whether it made the window fullscreen.
     os_fullscreen: bool,
     os_fullscreen_ours: bool,
@@ -566,8 +576,10 @@ pub struct GamePage {
     player: Option<media::Player>,
     /// A trailer that just stopped; its frames leave the atlas next frame.
     retired_player: Option<media::Player>,
+    pointed_slide: Option<(usize, hydra_media::video::Preload)>,
     /// `video_vsync` is registered for the next vsync.
     video_vsync_pending: bool,
+    video_rest: Option<gpui::Task<()>>,
     desc_height: Rc<Cell<f32>>,
     lightbox: Option<Lightbox>,
     download: download_flow::DownloadFlow,
@@ -782,8 +794,13 @@ impl GamePage {
                                 p.opened_at.elapsed().as_millis()
                             );
                         }
+                        if let Some(crate::anim_image::Picture::Still(image)) =
+                            loaded.img.as_ref().map(|img| &img.image)
+                        {
+                            crate::images::upload_ahead(image, crate::shell::main_window, cx);
+                        }
                         p.images.finish(loaded);
-                        p.lazy.invalidate();
+                        p.lazy.refresh();
                         cx.notify();
                     })
                     .is_err()
@@ -873,7 +890,9 @@ impl GamePage {
             },
             player: None,
             retired_player: None,
+            pointed_slide: None,
             video_vsync_pending: false,
+            video_rest: None,
             desc_height: Rc::new(Cell::new(0.0)),
             lightbox: None,
             download: Default::default(),
@@ -914,6 +933,7 @@ impl GamePage {
             _activation: None,
             chrome: player_ui::Chrome::default(),
             screenshots_box: None,
+            custom: Default::default(),
             randomizer: None,
             lazy: Default::default(),
             needs_frame: false,
@@ -964,10 +984,12 @@ impl GamePage {
         };
         if !active && player.playing {
             player.toggle();
+            log::debug!("video: paused, the window lost the focus");
             self.held_while_inactive = true;
             cx.notify();
         } else if active && std::mem::take(&mut self.held_while_inactive) && !player.playing {
             player.toggle();
+            log::debug!("video: resumed, the window has the focus again");
             self.resumed_on_activation = Some(Instant::now());
             cx.notify();
         }
@@ -992,8 +1014,22 @@ impl GamePage {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
-        let hero = custom("customHeroImageUrl").or_else(|| self.store_art.0.clone());
-        let logo = custom("customLogoImageUrl").or_else(|| self.store_art.1.clone());
+        let own = |asset_type: &str| -> Option<String> {
+            use hydra_core::artwork;
+            let game = record.as_ref()?.as_object()?;
+            let (shop, object_id) = (&self.route.shop, &self.route.object_id);
+            let picks = artwork::selection(&crate::app::db(), shop, object_id);
+            artwork::custom_game_url(game, picks.as_ref(), asset_type)
+        };
+        // a custom game has no store artwork under its own
+        let (hero, logo) = if self.route.shop == "custom" {
+            (own("hero"), own("logo"))
+        } else {
+            (
+                custom("customHeroImageUrl").or_else(|| self.store_art.0.clone()),
+                custom("customLogoImageUrl").or_else(|| self.store_art.1.clone()),
+            )
+        };
         if assets.hero != hero {
             self.images.forget("hero");
             self.images.forget("hero-blur");
@@ -1080,7 +1116,7 @@ impl GamePage {
             );
             self.refetch_achievements();
         }
-        self.lazy.invalidate();
+        self.lazy.refresh();
         self.apply_custom_art();
         cx.notify();
         if first {
@@ -1144,10 +1180,10 @@ impl GamePage {
             0
         };
         if shop == "custom" {
-            // custom games have no shop details or assets; the page skips
-            // the stats, achievements, sidebar (HLTB, ProtonDB,
-            // leaderboard), similar games and reviews
-            self.details_done = true;
+            // custom games have no assets of a shop, and their details come
+            // from IGDB; the page skips the stats, achievements, ProtonDB,
+            // leaderboard and reviews
+            self.fetch_custom_details();
             let _ = self
                 .tx
                 .unbounded_send(data::Msg::Assets(steam::Assets::default()));
@@ -1328,7 +1364,7 @@ impl GamePage {
     }
 
     fn on_msg(&mut self, msg: data::Msg, cx: &mut Context<Self>) {
-        self.lazy.invalidate();
+        self.lazy.refresh();
         match msg {
             data::Msg::Details(details, millis) => {
                 eprintln!(
@@ -1336,20 +1372,11 @@ impl GamePage {
                     if details.is_some() { "ok" } else { "none" },
                     self.opened_at.elapsed().as_millis()
                 );
-                // Steam's "Adult Only Sexual Content" descriptor (3) asks
-                // first, unless Settings turned it off
-                let nsfw = details
-                    .as_ref()
-                    .is_some_and(|d| d.content_descriptor_ids.contains(&3));
-                self.apply_details(details);
-                if nsfw
-                    && !crate::services::prefs::flag(
-                        &crate::services::prefs::get(),
-                        "disableNsfwAlert",
-                    )
-                {
-                    self.nsfw_warning(cx);
-                }
+                self.show_details(details, cx);
+            }
+            data::Msg::Custom(answer) => {
+                self.apply_custom_details(answer, cx);
+                cx.notify();
             }
             data::Msg::Classics(classics) => {
                 self.ra_game_id = classics.ra_game_id;
@@ -1443,13 +1470,27 @@ impl GamePage {
         DescBlock::Paragraph(rich::Rich::plain(self.tr("game_details.no_shop_details")))
     }
 
+    fn show_details(&mut self, details: Option<steam::AppDetails>, cx: &mut Context<Self>) {
+        // Steam's "Adult Only Sexual Content" descriptor (3) asks first,
+        // unless Settings turned it off
+        let nsfw = details
+            .as_ref()
+            .is_some_and(|d| d.content_descriptor_ids.contains(&3));
+        self.apply_details(details);
+        if nsfw && !crate::services::prefs::flag(&crate::services::prefs::get(), "disableNsfwAlert")
+        {
+            self.nsfw_warning(cx);
+        }
+    }
+
     fn apply_details(&mut self, details: Option<steam::AppDetails>) {
         self.details_done = true;
         let Some(details) = details else {
             self.desc = vec![self.no_shop_details()];
             return;
         };
-        if !details.name.is_empty() {
+        // a custom game keeps the title the user gave it
+        if !details.name.is_empty() && self.route.shop != "custom" {
             self.title = details.name.clone().into();
         }
         self.release_date = hydra_i18n::date::format_release_date(
@@ -1526,12 +1567,15 @@ impl GamePage {
                     }),
             )
             .collect();
+        if self.player.is_none() && self.pointed_slide.is_none() {
+            self.point_at_slide(self.gallery.index, true);
+        }
         let mut image_index = 0;
         self.desc = html::about_to_blocks(&details.about_the_game)
             .into_iter()
             .map(|block| desc_block(block, &mut image_index))
             .collect();
-        if details.about_the_game.is_empty() {
+        if details.about_the_game.is_empty() && self.route.shop != "custom" {
             self.desc = vec![self.no_shop_details()];
         }
         // HYDRA_DEV_DESC_IMAGE=<url or path>: a description image first (dev)
@@ -1591,6 +1635,7 @@ impl GamePage {
 
     /// Check the playing trailer at the next vsync (`video_vsync`).
     fn schedule_video_vsync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.video_rest = None;
         if std::mem::replace(&mut self.video_vsync_pending, true) {
             return;
         }
@@ -1612,13 +1657,16 @@ impl GamePage {
         let Some(player) = self.player.as_mut().filter(|p| p.playing) else {
             return;
         };
-        let on_screen = player.on_screen();
+        let on_screen = player.on_screen() && !crate::services::covered::is_covered(window);
+        #[cfg(windows)]
+        player.present_apart(window, on_screen);
         match player.poll_change() {
             // Only the video moved (its frame is in the slot the scene
             // paints): the last scene is drawn again, with no render, layout
             // or paint of the page.
             media::Change::SlotFrame if on_screen && still => window.request_present(),
             media::Change::None => {}
+            media::Change::Presented if still || !on_screen => {}
             _ if on_screen => {
                 // the render presents it and checks again at the next vsync
                 cx.notify();
@@ -1630,9 +1678,17 @@ impl GamePage {
             // frames due while nobody sees them leave right away
             player.drop_retired(window);
         }
-        if player.playing {
-            self.schedule_video_vsync(window, cx);
+        if !player.playing {
+            return;
         }
+        let Some(rest) = player.rests_for(on_screen, still) else {
+            self.schedule_video_vsync(window, cx);
+            return;
+        };
+        self.video_rest = Some(cx.spawn_in(window, async move |page, cx| {
+            cx.background_executor().timer(rest).await;
+            let _ = page.update_in(cx, |page, window, cx| page.video_vsync(window, cx));
+        }));
     }
 
     /// The trailer on the current slide plays (muted autoplay), others stop.
@@ -1665,6 +1721,9 @@ impl GamePage {
                 .and_then(serde_json::Value::as_bool)
                 != Some(false)
                 && !crate::theme::software_rendering();
+            let next = self.media[index + 1..]
+                .iter()
+                .find_map(|item| item.stream.clone().filter(|_| item.is_video));
             self.retired_player = self.player.take();
             self.player = Some(media::Player::open(
                 index,
@@ -1672,7 +1731,20 @@ impl GamePage {
                 item.sources.clone(),
                 self.args.video_height,
                 autoplay,
+                next,
             ));
+        }
+    }
+
+    pub fn point_at_slide(&mut self, index: usize, is_pointed: bool) {
+        self.pointed_slide.take_if(|(pointed, _)| *pointed == index);
+        if !is_pointed || self.player.as_ref().is_some_and(|p| p.index == index) {
+            return;
+        }
+        let item = self.media.get(index).filter(|item| item.is_video);
+        if let Some(url) = item.and_then(|item| item.stream.clone()) {
+            let preload = media::preload(url, self.args.video_height);
+            self.pointed_slide = Some((index, preload));
         }
     }
 
@@ -1878,13 +1950,12 @@ impl GamePage {
     /// A composited bookmark frame (bookmark_video's worker).
     pub(super) fn on_bookmark_frame(
         &mut self,
-        image: Arc<gpui::RenderImage>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(video) = self.bookmark_video.as_mut() {
-            video.take_frame(image);
-            cx.notify();
-        }
+        image: image::RgbaImage,
+        window: &mut Window,
+    ) -> bool {
+        self.bookmark_video
+            .as_mut()
+            .is_none_or(|video| video.take_frame(image, window))
     }
 
     pub fn release(&mut self, window: &mut Window) {
@@ -1897,10 +1968,10 @@ impl GamePage {
             window.toggle_fullscreen();
         }
         if let Some(mut video) = self.bookmark_video.take() {
-            video.release(window);
+            video.release();
         }
         self.images.release(window);
-        self.desc_clips.release(window);
+        self.desc_clips.release();
         assets::release(window);
         if let Some(mut p) = self.player.take() {
             p.release(window);
@@ -1955,7 +2026,6 @@ impl Render for GamePage {
         crate::shell::set_page_focus(Some(&self.focus));
         self.sync_os_fullscreen(window);
         self.images.drop_evicted(window);
-        self.desc_clips.drop_retired(window);
         if let Some(p) = self.retired_player.as_mut() {
             p.release(window);
         }
@@ -2060,8 +2130,7 @@ impl Render for GamePage {
             || self.playtime.as_ref().is_some_and(|m| m.anim.running(now))
             || self.download.pulsing()
             || self.sections.iter().any(|s| s.2.running(now))
-            || self.section_chevrons.values().any(|t| t.running(now))
-            || !self.loaded;
+            || self.section_chevrons.values().any(|t| t.running(now));
         // a playing trailer redraws the page when its next frame shows,
         // not at every vsync (video_vsync)
         if video_running {
@@ -2075,23 +2144,31 @@ impl Render for GamePage {
         let build_all = !self.loaded
             || self.slide_in.running(now)
             || self.sections.iter().any(|s| s.2.running(now));
-        self.lazy.begin(offset, self.viewport.get(), build_all);
+        let is_spread = !crate::theme::software_rendering()
+            && self
+                .player
+                .as_ref()
+                .is_some_and(media::Player::is_shown_by_page);
+        self.lazy
+            .begin(offset, self.viewport.get(), build_all, is_spread);
         let hero = self.lazy_part("hero", |p| {
             Some(p.render_hero(now, window, cx).into_any_element())
         });
         let body = self.render_body(now, window, cx);
-        // custom games have no sidebar
         self.port_tip_frame(window, cx);
-        let sidebar = (self.route.shop != "custom").then(|| self.render_sidebar(now, window, cx));
+        let sidebar = self
+            .has_sidebar()
+            .then(|| self.render_sidebar(now, window, cx));
         let overlays = self.render_overlays(now, window, cx);
         let randomizer = self.render_randomizer(now, window, cx);
         animating |= std::mem::take(&mut self.needs_frame);
+        animating |= self.lazy.is_refreshing();
         animating |= self.player.is_some() && self.chrome.running(now);
         if animating {
             window.request_animation_frame();
             shell::animating();
         }
-        if std::mem::take(&mut self.decorative_frame)
+        if (std::mem::take(&mut self.decorative_frame) || !self.loaded)
             && !animating
             && !crate::anim_image::paused(window, cx)
         {
@@ -2223,9 +2300,9 @@ impl Render for GamePage {
             .on_key_down(cx.listener(Self::on_key))
             // a click or a key may change what the parts hold: all of them
             // are built for the next frame (lazy.rs)
-            .capture_any_mouse_down(cx.listener(|p, _, _, _| p.lazy.invalidate()))
-            .capture_any_mouse_up(cx.listener(|p, _, _, _| p.lazy.invalidate()))
-            .capture_key_down(cx.listener(|p, _, _, _| p.lazy.invalidate()))
+            .capture_any_mouse_down(cx.listener(|p, _, _, _| p.lazy.refresh()))
+            .capture_any_mouse_up(cx.listener(|p, _, _, _| p.lazy.refresh()))
+            .capture_key_down(cx.listener(|p, _, _, _| p.lazy.refresh()))
             .on_scroll_wheel(cx.listener(Self::on_wheel))
             .on_mouse_move(cx.listener(player_ui::on_move))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(player_ui::on_up))

@@ -259,11 +259,11 @@ fn message(text: SharedString) -> Div {
 }
 
 fn library_icons() -> HashMap<String, (Option<String>, u8)> {
-    let prefs = serde_json::Value::Null;
+    let badges = data::SidebarBadges::of(&serde_json::Map::new());
     crate::app::library()
         .iter()
         .flat_map(|group| {
-            let row = data::sidebar_row(group, &prefs);
+            let row = data::sidebar_row(group, badges);
             let found = (row.icon_url, row.fallback);
             group.members.iter().chain([&group.game]).map(move |game| {
                 let key = format!("{}:{}", game.shop(), game.object_id());

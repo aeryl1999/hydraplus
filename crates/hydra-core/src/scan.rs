@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::api::{HydraApi, Options};
 use crate::executables::{self, Known, Scope, comparable_name, comparable_segments};
 use crate::library_actions::{self, now_iso};
+use crate::name_list::NameList;
 use crate::steam_apps;
 
 type Obj = Map<String, Value>;
@@ -74,7 +75,7 @@ impl std::fmt::Display for ScanError {
 
 struct Scanned {
     directory: PathBuf,
-    relative: Vec<String>,
+    relative: NameList,
     /// lowercased file name -> relative paths (catalogue names only)
     by_name: HashMap<String, Vec<String>>,
 }
@@ -104,8 +105,8 @@ fn is_within(child: &Path, parent: &Path) -> bool {
     steam_apps::is_inside(child, parent)
 }
 
-fn list_files(root: &Path, cancel: &AtomicBool) -> Vec<String> {
-    fn walk(root: &Path, dir: &Path, cancel: &AtomicBool, out: &mut Vec<String>) {
+fn list_files(root: &Path, cancel: &AtomicBool) -> NameList {
+    fn walk(dir: &Path, relative: &mut String, cancel: &AtomicBool, out: &mut NameList) {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
@@ -123,28 +124,26 @@ fn list_files(root: &Path, cancel: &AtomicBool) -> Vec<String> {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let parent = relative.len();
+            if parent > 0 {
+                relative.push(std::path::MAIN_SEPARATOR);
+            }
+            relative.push_str(&name);
             if kind.is_dir() {
-                if !executables::is_redistributable_directory(&entry.file_name().to_string_lossy())
-                {
-                    walk(root, &path, cancel, out);
+                if !executables::is_redistributable_directory(&name) {
+                    walk(&entry.path(), relative, cancel, out);
                 }
-                continue;
+            } else if kind.is_file() && !executables::is_redistributable_path(relative) {
+                out.push(relative);
             }
-            if !kind.is_file() {
-                continue;
-            }
-            if let Ok(relative) = path.strip_prefix(root) {
-                let relative = display(relative);
-                if !executables::is_redistributable_path(&relative) {
-                    out.push(relative);
-                }
-            }
+            relative.truncate(parent);
         }
     }
-    let mut out = Vec::new();
-    walk(root, root, cancel, &mut out);
-    out
+    let mut out = NameList::default();
+    walk(root, &mut String::new(), cancel, &mut out);
+    out.shrunk()
 }
 
 fn file_name_lower(relative: &str) -> String {
@@ -158,10 +157,10 @@ fn file_name_lower(relative: &str) -> String {
 fn scan_directory(directory: PathBuf, names: &HashSet<String>, cancel: &AtomicBool) -> Scanned {
     let relative = list_files(&directory, cancel);
     let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
-    for path in &relative {
+    for path in relative.iter() {
         let name = file_name_lower(path);
         if names.contains(&name) {
-            by_name.entry(name).or_default().push(path.clone());
+            by_name.entry(name).or_default().push(path.to_string());
         }
     }
     Scanned {
@@ -209,16 +208,12 @@ fn resolve_within(executables: &[Known], title: &str, scanned: &Scanned) -> Opti
     let found = match candidates.len() {
         0 => return None,
         1 => candidates[0].clone(),
-        _ if foreign.is_empty() => {
-            executables::rank(&scanned.relative, executables, Scope::Library)?
-        }
         _ => {
-            let foreign: HashSet<&String> = foreign.into_iter().collect();
-            let files: Vec<String> = scanned
+            let foreign: HashSet<&str> = foreign.into_iter().map(String::as_str).collect();
+            let files: Vec<&str> = scanned
                 .relative
                 .iter()
                 .filter(|path| !foreign.contains(path))
-                .cloned()
                 .collect();
             executables::rank(&files, executables, Scope::Library)?
         }
@@ -851,14 +846,11 @@ pub fn run(
 
     // The library: stored, not deleted, not custom; missing executables cleared.
     let mut games: Vec<(String, Obj)> = db
-        .entries::<Obj>(keys::GAMES)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, g)| {
+        .entries_where::<Obj>(keys::GAMES, |_, g| {
             g.get("isDeleted").and_then(Value::as_bool) == Some(false)
                 && g.get("shop").and_then(Value::as_str) != Some("custom")
         })
-        .collect();
+        .unwrap_or_default();
     clear_missing(db, &mut games);
 
     // Link library games without an executable.
@@ -1059,24 +1051,39 @@ impl std::fmt::Display for CustomGameError {
     }
 }
 
-/// Adds a custom game, without artwork. Returns (objectId, title).
+/// Adds a custom game, without artwork. The executable can come later, once
+/// the game is downloaded. Returns (objectId, title).
 pub fn add_custom_game(
     db: &Db,
     title: &str,
-    executable_path: &str,
+    executable_path: Option<&str>,
 ) -> Result<(String, String), CustomGameError> {
-    let duplicate = db
-        .entries::<Obj>(keys::GAMES)
-        .unwrap_or_default()
-        .into_iter()
-        .any(|(_, g)| {
-            g.get("executablePath").and_then(Value::as_str) == Some(executable_path)
-                && g.get("isDeleted").and_then(Value::as_bool) != Some(true)
-        });
+    let duplicate = executable_path.is_some_and(|path| {
+        db.entries::<Obj>(keys::GAMES)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|(_, g)| {
+                g.get("executablePath").and_then(Value::as_str) == Some(path)
+                    && g.get("isDeleted").and_then(Value::as_bool) != Some(true)
+            })
+    });
     if duplicate {
         return Err(CustomGameError::Duplicate);
     }
     let object_id = uuid::Uuid::new_v4().to_string();
+    put_custom_game(db, &object_id, title, executable_path, None)?;
+    crate::custom_games_sync::changed("custom");
+    Ok((object_id, title.to_string()))
+}
+
+/// Writes a new custom game's record and its shop assets.
+pub(crate) fn put_custom_game(
+    db: &Db,
+    object_id: &str,
+    title: &str,
+    executable_path: Option<&str>,
+    added_at: Option<&str>,
+) -> Result<(), CustomGameError> {
     let key = format!("custom:{object_id}");
     let assets = json!({
         "updatedAt": now_ms(),
@@ -1105,16 +1112,15 @@ pub fn add_custom_game(
         "isDeleted": false,
         "playTimeInMilliseconds": 0,
         "lastTimePlayed": null,
-        "addedToLibraryAt": now,
+        "addedToLibraryAt": added_at.unwrap_or(&now),
         "executablePath": executable_path,
-        "executablePathUpdatedAt": now,
+        "executablePathUpdatedAt": executable_path.map(|_| &now),
         "launchOptions": null,
         "favorite": false,
         "hasManuallyUpdatedPlaytime": false,
     });
     db.put_in(keys::GAMES, &key, &game)
-        .map_err(|e| CustomGameError::Db(e.to_string()))?;
-    Ok((object_id, title.to_string()))
+        .map_err(|e| CustomGameError::Db(e.to_string()))
 }
 
 /// What [`update_custom_game`] writes (`custom_cover_image_url`: None keeps
@@ -1135,10 +1141,17 @@ pub struct CustomGameUpdate {
 /// The custom game's title and artwork, its shop assets, and the `local:`
 /// files it no longer uses deleted. Returns the record.
 pub fn update_custom_game(db: &Db, key: &str, update: &CustomGameUpdate) -> Result<Obj, String> {
-    library_actions::with_write_lock(|| update_custom_game_locked(db, key, update))
+    let game = library_actions::with_write_lock(|| update_custom_game_locked(db, key, update))?;
+    crate::custom_games_sync::changed("custom");
+    Ok(game)
 }
 
-fn update_custom_game_locked(db: &Db, key: &str, update: &CustomGameUpdate) -> Result<Obj, String> {
+/// [`update_custom_game`] without a sync, for a caller that holds the write lock.
+pub(crate) fn update_custom_game_locked(
+    db: &Db,
+    key: &str,
+    update: &CustomGameUpdate,
+) -> Result<Obj, String> {
     let mut game: Obj = db
         .get_in(keys::GAMES, key)
         .ok_or_else(|| "Game not found".to_string())?;

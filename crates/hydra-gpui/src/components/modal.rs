@@ -388,6 +388,7 @@ fn modal_frame_inner(
     // transform: the card keeps its layout) with the opacity, on the same
     // eased progress.
     let scale = 0.5 + 0.5 * card_t;
+    let id = id.into();
     let close_x = on_close.clone();
     let close_backdrop = on_close.clone();
     let custom = custom_header.is_some();

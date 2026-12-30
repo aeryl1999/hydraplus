@@ -20,15 +20,12 @@ pub fn restore_deleted_game_prefix(db: &Db, shop: &str, object_id: &str) -> Resu
     let key = format!("{shop}:{object_id}");
     let game: Option<Value> = db.get_in(keys::GAMES, &key);
     let prefs: Option<Value> = db.get(keys::USER_PREFERENCES);
-    restore_for_game(
-        &state,
-        game.as_ref().and_then(Value::as_object),
-        prefs.as_ref().and_then(Value::as_object),
-        object_id,
-        &mut |prefix, proton| {
-            crate::umu::prepare_prefix(prefix, proton, Some(object_id), Some(&key))
-        },
-    )
+    let game = game.as_ref().and_then(Value::as_object);
+    let prefs = prefs.as_ref().and_then(Value::as_object);
+    let proton_log = crate::proton_log_enabled(game, prefs);
+    restore_for_game(&state, game, prefs, object_id, &mut |prefix, proton| {
+        crate::umu::prepare_prefix(prefix, proton, Some(object_id), Some(&key), proton_log)
+    })
     .map(drop)
 }
 
@@ -42,7 +39,7 @@ pub fn restore_deleted_prefix(
         return Ok(());
     };
     restore(&state, prefix, &mut |prefix| {
-        crate::umu::prepare_prefix(prefix, proton, Some(object_id), Some(key))
+        crate::umu::prepare_prefix(prefix, proton, Some(object_id), Some(key), false)
     })
     .map(drop)
 }
