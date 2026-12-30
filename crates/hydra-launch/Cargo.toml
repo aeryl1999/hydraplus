@@ -18,8 +18,10 @@ sysinfo.workspace = true
 
 # The umu-launcher updater: the GitHub release, its sha256 digest, the tarball.
 reqwest.workspace = true
+rustls.workspace = true
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
+zstd = "0.13"
 zip = "9"
 base64.workspace = true
 uuid = { version = "1", features = ["v4"] }

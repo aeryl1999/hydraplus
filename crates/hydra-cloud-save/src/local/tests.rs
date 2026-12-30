@@ -145,6 +145,21 @@ fn two_pcs() -> (Root, Pc, Pc) {
 }
 
 #[test]
+fn counts_the_save_bytes_without_taking_a_snapshot() {
+    let (_root, desktop, _deck) = two_pcs();
+    std::fs::write(desktop.saves.join("saves/one.sav"), "1234567").unwrap();
+
+    let found = save_files(&desktop.ctx, &game()).unwrap();
+
+    let bytes: u64 = found.iter().map(|(_, size)| size).sum();
+    assert_eq!(bytes, 7);
+    assert!(found
+        .iter()
+        .all(|(path, _)| path.ends_with("saves/one.sav")));
+    assert!(list(&desktop.ctx, &game()).unwrap().is_empty());
+}
+
+#[test]
 fn a_save_goes_from_one_prefix_to_the_other() {
     let (_root, desktop, deck) = two_pcs();
     desktop.write("settings.ini", "4k");

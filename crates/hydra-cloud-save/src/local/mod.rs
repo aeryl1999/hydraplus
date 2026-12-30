@@ -295,6 +295,15 @@ pub fn remove_save_folder(ctx: &Ctx, game: &GameId, raw_path: &str) -> Result<()
 }
 
 /// Where the game's saves are: the folder a picker should open in.
+pub fn save_files(ctx: &Ctx, game: &GameId) -> Result<Vec<(PathBuf, u64)>> {
+    let context = context::game_context(ctx, game, None)?;
+    Ok(scan(ctx, game, &context, &settings(ctx))?
+        .files
+        .into_iter()
+        .map(|file| (PathBuf::from(file.absolute_path), file.size_bytes))
+        .collect())
+}
+
 pub fn saves_location(ctx: &Ctx, game: &GameId) -> Result<Option<PathBuf>> {
     Ok(save_paths(ctx, game)?
         .first()

@@ -723,7 +723,7 @@ pub struct ProtonVersion {
 }
 
 /// Where Steam installs live under the home folder.
-fn steam_roots(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn steam_roots(home: &Path) -> Vec<PathBuf> {
     [
         ".steam/steam",
         ".local/share/Steam",
@@ -849,6 +849,10 @@ fn flatpak_tools(home: &Path) -> Vec<(PathBuf, String)> {
 /// Proton in Steam libraries, custom tools in compatibilitytools.d, and
 /// Flatpak tools; unique by real path, by name.
 pub fn installed_proton_versions(home: &Path) -> Vec<ProtonVersion> {
+    proton_versions(home, crate::wine_manager::own_tools_dir())
+}
+
+pub(crate) fn proton_versions(home: &Path, own_tools: Option<PathBuf>) -> Vec<ProtonVersion> {
     let mut versions: Vec<ProtonVersion> = Vec::new();
     let mut commons: Vec<PathBuf> = Vec::new();
     for root in steam_roots(home)
@@ -880,7 +884,8 @@ pub fn installed_proton_versions(home: &Path) -> Vec<ProtonVersion> {
         .map(|root| root.join("compatibilitytools.d"))
         .chain(std::iter::once(PathBuf::from(
             "/usr/share/steam/compatibilitytools.d",
-        )));
+        )))
+        .chain(own_tools);
     for dir in tool_dirs {
         for (path, _) in proton_dirs(&dir, |_| true) {
             if let Ok(real) = path.canonicalize() {
@@ -1064,5 +1069,30 @@ fn dev_root() -> PathBuf {
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod own_tools_tests {
+    use super::*;
+
+    #[test]
+    fn proton_installed_without_steam_is_listed() {
+        let dir = std::env::temp_dir().join(format!("hydra-own-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let own = dir.join("data/compatibilitytools.d");
+        let proton = own.join("GE-Proton99-1");
+        std::fs::create_dir_all(&proton).unwrap();
+        std::fs::write(proton.join("proton"), "").unwrap();
+        std::fs::write(proton.join("toolmanifest.vdf"), "").unwrap();
+
+        let found = proton_versions(&dir.join("home"), Some(own));
+
+        assert!(
+            found
+                .iter()
+                .any(|v| v.name == "GE-Proton99-1" && v.source == "compatibility_tools")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

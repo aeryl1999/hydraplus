@@ -335,6 +335,11 @@ pub fn play_member(
                 launched
             };
             if std::path::Path::new(&executable).exists() {
+                if let Err(error) = hydra_launch::wine_manager::launch::restore_deleted_game_prefix(
+                    &db, &shop, &object_id,
+                ) {
+                    return Some(Err(error));
+                }
                 let mut outcome = None;
                 super::cloud_saves::gate_launch(&shop, &object_id, &executable, || {
                     // common redistributables (Windows; the launch goes on either way)

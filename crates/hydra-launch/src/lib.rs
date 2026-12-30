@@ -30,6 +30,7 @@ pub mod universelan;
 pub mod watcher;
 pub use hydra_core::wine;
 pub mod wine_helper;
+pub mod wine_manager;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -665,6 +666,9 @@ pub fn launch_game(
             None => compatibility_context(game, prefs, object_id).wine_prefix,
         })
         .flatten();
+    if compat_prefix.is_some() {
+        wine_manager::launch::restore_deleted_game_prefix(db, shop, object_id)?;
+    }
     if cfg!(target_os = "linux") {
         let paths = linux_match::PathCache::global();
         paths.prefetch_executable(executable);

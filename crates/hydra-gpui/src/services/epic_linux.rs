@@ -346,9 +346,22 @@ pub fn prepare(
     let runtime = runtime().ok_or("compatibility-runtime-unavailable")?;
     let game = game(object_id).ok_or("installation-missing")?;
     let target = runtime_target(session);
+    let choices = game_choices(&game);
+    let prefix = runtime
+        .resolve_prefix_path(&choices, &target.owner, &target.artifact_id)
+        .map_err(code)?;
+    let proton =
+        hydra_launch::compatibility_context(Some(&game), preferences().as_ref(), object_id)
+            .proton_path;
+    hydra_launch::wine_manager::launch::restore_deleted_prefix(
+        &prefix,
+        proton.as_deref(),
+        object_id,
+        key,
+    )?;
     let context = runtime
         .ensure_prerequisites(
-            &game_choices(&game),
+            &choices,
             &target,
             &session.installed,
             cancel,

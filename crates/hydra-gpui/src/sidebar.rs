@@ -4,13 +4,15 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use futures::StreamExt;
 use gpui::{
-    App, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement, MotionDurationExt,
-    ParentElement, Pixels, Render, ScrollWheelEvent, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, canvas, div, img, millis, prelude::*, px, svg,
+    App, Bounds, Context, Div, Entity, FontWeight, Img, InteractiveElement, IntoElement,
+    MotionDurationExt, ParentElement, Pixels, Render, RenderImage, ScrollWheelEvent, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, img, millis, prelude::*,
+    px, svg,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, TextChanged, text_input};
 use hydra_core::library::{self, Presentation};
@@ -405,86 +407,63 @@ impl Sidebar {
                 slot::SIDEBAR_GAME_LABEL,
             )
         };
-        let icon_box = div()
-            .relative()
-            .w(px(20.))
-            .h(px(20.))
-            .flex_none()
-            .map(|d| match (&icon_art, row.fallback) {
-                (Some(image), _) => d.child(
-                    img(image.clone())
-                        .size(px(20.))
-                        .rounded(px(4.))
-                        .map(|i| apply::base(i, slot::SIDEBAR_GAME_ICON)),
-                ),
-                (None, 1) => d.child(
-                    svg()
-                        .path(icon("steam-logo"))
-                        .size(px(20.))
-                        .text_color(hex(theme::MUTED)),
-                ),
-                (None, 2) => d.child(
-                    svg()
-                        .path(icon("epic-logo"))
-                        .size(px(20.))
-                        .text_color(hex(theme::MUTED)),
-                ),
-                _ => d,
-            })
-            .when(row.library_badge != 0, |d| {
-                // .steam-library-badge--sidebar: 12px at right/bottom -3px
-                // (its blur(4px) backdrop isn't drawn).
-                let w = if row.badge_both { 20.0 } else { 12.0 };
-                // the library badge's tooltip
-                let label = crate::app::tr(if row.badge_both {
-                    "library.imported_from_steam_and_epic"
-                } else if row.library_badge == 2 {
-                    "library.imported_from_epic"
-                } else {
-                    "library.imported_from_steam"
-                });
-                let owner = format!("sidebar-import-{}", row.id);
-                d.child(crate::components::tooltip::attach(
-                    div()
-                        .id(SharedString::from(owner.clone()))
-                        .absolute()
-                        .left(px(23.0 - w))
-                        .top(px(11.))
-                        .w(px(w))
-                        .h(px(12.))
-                        .rounded(px(6.))
-                        .bg(black(0.6))
-                        .shadow(vec![
-                            gpui::BoxShadow::new(px(0.), px(1.), black(0.5)).blur_radius(px(3.)),
-                        ])
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(2.))
-                        .child(
-                            svg()
-                                .path(icon(if row.library_badge == 2 {
-                                    "epic-logo"
-                                } else {
-                                    "bi-steam"
-                                }))
-                                .size(px(8.))
-                                .text_color(hex(0xffffff)),
-                        )
-                        .when(row.badge_both, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(theme::TINY_SIZE))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(hex(0xffffff))
-                                    .child("+"),
-                            )
-                        }),
-                    owner,
-                    label,
-                    crate::components::tooltip::Place::Top,
-                ))
+        let icon_box = game_icon(icon_art, row.fallback, |i| {
+            apply::base(i, slot::SIDEBAR_GAME_ICON)
+        })
+        .when(row.library_badge != 0, |d| {
+            // .steam-library-badge--sidebar: 12px at right/bottom -3px
+            // (its blur(4px) backdrop isn't drawn).
+            let w = if row.badge_both { 20.0 } else { 12.0 };
+            // the library badge's tooltip
+            let label = crate::app::tr(if row.badge_both {
+                "library.imported_from_steam_and_epic"
+            } else if row.library_badge == 2 {
+                "library.imported_from_epic"
+            } else {
+                "library.imported_from_steam"
             });
+            let owner = format!("sidebar-import-{}", row.id);
+            d.child(crate::components::tooltip::attach(
+                div()
+                    .id(SharedString::from(owner.clone()))
+                    .absolute()
+                    .left(px(23.0 - w))
+                    .top(px(11.))
+                    .w(px(w))
+                    .h(px(12.))
+                    .rounded(px(6.))
+                    .bg(black(0.6))
+                    .shadow(vec![
+                        gpui::BoxShadow::new(px(0.), px(1.), black(0.5)).blur_radius(px(3.)),
+                    ])
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(2.))
+                    .child(
+                        svg()
+                            .path(icon(if row.library_badge == 2 {
+                                "epic-logo"
+                            } else {
+                                "bi-steam"
+                            }))
+                            .size(px(8.))
+                            .text_color(hex(0xffffff)),
+                    )
+                    .when(row.badge_both, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(theme::TINY_SIZE))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(hex(0xffffff))
+                                .child("+"),
+                        )
+                    }),
+                owner,
+                label,
+                crate::components::tooltip::Place::Top,
+            ))
+        });
         div()
             .id(("sidebar-row", index))
             .group(group.clone())
@@ -728,6 +707,34 @@ fn menu_item(
         )
         // ::before / ::after over the item (an accent bar on the active one)
         .map(|d| apply::over(d, item, 4.))
+}
+
+pub fn game_icon(
+    art: Option<Arc<RenderImage>>,
+    fallback: u8,
+    style: impl FnOnce(Img) -> Img,
+) -> Div {
+    div()
+        .relative()
+        .w(px(20.))
+        .h(px(20.))
+        .flex_none()
+        .map(|d| match (art, fallback) {
+            (Some(image), _) => d.child(style(img(image).size(px(20.)).rounded(px(4.)))),
+            (None, 1) => d.child(
+                svg()
+                    .path(icon("steam-logo"))
+                    .size(px(20.))
+                    .text_color(hex(theme::MUTED)),
+            ),
+            (None, 2) => d.child(
+                svg()
+                    .path(icon("epic-logo"))
+                    .size(px(20.))
+                    .text_color(hex(theme::MUTED)),
+            ),
+            _ => d,
+        })
 }
 
 /// A sidebar menu row's glyph color (its `svg`): the theme's, else muted.

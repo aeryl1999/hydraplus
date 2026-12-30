@@ -13,6 +13,7 @@ mod logic;
 pub(crate) mod replacement;
 pub(crate) mod screenshots;
 mod sources;
+pub(crate) mod wine_manager;
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -75,6 +76,9 @@ fn categories(cx: &gpui::App) -> Vec<(&'static str, SharedString, &'static str)>
     list.push(("saves", tr("saves.title"), "hydraplus"));
     list.push(("steam_import", tr("steam_import.title"), "hydraplus"));
     list.push(("custom_theme", tr("custom_theme.title"), "hydraplus"));
+    if cfg!(target_os = "linux") {
+        list.push(("wine_manager", tr("wine_manager.title"), "hydraplus"));
+    }
     list
 }
 
@@ -90,6 +94,7 @@ fn category_icon(id: &str) -> &'static str {
         "saves" => "history",
         "steam_import" => "steam-logo",
         "custom_theme" => "image",
+        "wine_manager" => "wine",
         "compatibility" => "wrench",
         "account_privacy" => "shield-check",
         _ => "gamepad-2",
@@ -168,6 +173,7 @@ impl SettingsPage {
         let speed_focus = max_speed.read(cx).focus_handle(cx);
         let url_focus = trackers_url.read(cx).focus_handle(cx);
         let custom_theme = crate::custom_theme::settings::entity(cx);
+        let wine = wine_manager::entity(cx);
         let mut subs = vec![
             // the speed limit is saved when its field loses focus
             cx.on_focus_out(&speed_focus, window, |page: &mut SettingsPage, _, _, cx| {
@@ -188,6 +194,7 @@ impl SettingsPage {
             }),
             cx.observe(&app::session(cx), |_, _, cx| cx.notify()),
             cx.observe(&custom_theme, |_, _, cx| cx.notify()),
+            cx.observe(&wine, |_, _, cx| cx.notify()),
             // the Steam card refreshes when the window gets focus
             cx.observe_window_activation(window, |page: &mut SettingsPage, window, cx| {
                 if window.is_window_active() && page.category == "integrations" {
@@ -353,6 +360,9 @@ impl SettingsPage {
         }
         if id == "custom_theme" {
             crate::custom_theme::settings::opened(cx);
+        }
+        if id == "wine_manager" {
+            wine_manager::opened(cx);
         }
         if id == "screenshots" {
             self.shots_refresh_status(cx);
@@ -2026,6 +2036,7 @@ impl Render for SettingsPage {
             "saves" => Some(crate::saves::settings_panel(cx)),
             "custom_theme" => Some(crate::custom_theme::settings::entity(cx).into_any_element()),
             "steam_import" => Some(crate::services::steam_import::settings_panel()),
+            "wine_manager" => Some(wine_manager::entity(cx).into_any_element()),
             "downloads" => Some(self.downloads(window, cx)),
             "notifications" => Some(self.notifications(window, cx)),
             "content_gameplay" => Some(self.content(cx)),
@@ -2042,7 +2053,12 @@ impl Render for SettingsPage {
                 let page = crate::custom_theme::settings::entity(cx);
                 page.update(cx, |page, cx| page.title_buttons(cx))
             })
-            .flatten();
+            .flatten()
+            .or_else(|| {
+                (self.category == "wine_manager")
+                    .then(|| wine_manager::entity(cx).update(cx, |page, cx| page.title_buttons(cx)))
+                    .flatten()
+            });
         let column = div()
             .p(px(20.))
             .flex()
