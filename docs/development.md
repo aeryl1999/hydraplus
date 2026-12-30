@@ -55,11 +55,15 @@ GitHub builds the packages, only when asked:
   prerelease `hydraplus-v<version>.rc<candidate>-<rebuild>`, starting at
   `rc1-1`. The workflow picks the next number; after `rc1-10` comes `rc2-1`.
 - **Release:** push the tag `hydraplus-v<HYDRAPLUS_VERSION>`, such as
-  `hydraplus-v1.0.0`, or the same with `-2`, `-3`, ... for another release of
-  that version. The release is titled "Hydra+ v1.0.0", and its files start with
+  `hydraplus-v1.0.0`. The release is titled "Hydra+ v1.0.0", and its files start with
   `hydraplus-v1.0.0-`.
+- **Patch:** push the same tag with `-2`, `-3`, ... It reaches people only
+  through Settings > About, and does not show on the Releases page.
 
-Both need a description, and the build stops without one:
+The updater's files go to `aeryl1999/hydraplus-updates`, through the
+`UPDATES_TOKEN` secret.
+
+All need a description, and the build stops without one:
 
 ```sh
 gh workflow run package.yml --ref hydraplus -f description="$(cat <file>)"

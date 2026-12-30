@@ -217,6 +217,16 @@ pub fn parse_releases(payload: &Value) -> Vec<Release> {
     releases
 }
 
+pub fn with_history(mut updates: Vec<Release>, history: Vec<Release>) -> Vec<Release> {
+    for release in history {
+        if updates.iter().all(|known| known.label != release.label) {
+            updates.push(release);
+        }
+    }
+    updates.sort_by_key(|release| std::cmp::Reverse(release.label));
+    updates
+}
+
 pub fn newer_release(releases: &[Release], installed: BuildLabel) -> Option<&Release> {
     releases
         .iter()
@@ -360,6 +370,38 @@ mod tests {
         assert_eq!(releases[0].date, "2026-12-29T10:00:00Z");
         assert_eq!(releases[0].assets[0].name, "SHA256SUMS");
         assert_eq!(releases[0].assets[0].size, 12);
+    }
+
+    #[test]
+    fn whats_new_lists_patches_and_old_releases_once() {
+        let list = |tags: &[&str], notes: &str| {
+            let list: Vec<_> = tags
+                .iter()
+                .map(|tag| {
+                    let mut release = release(tag, false, false);
+                    release["body"] = json!(notes);
+                    release
+                })
+                .collect();
+            parse_releases(&json!(list))
+        };
+        let updates = list(&["hydraplus-v1.0.2", "hydraplus-v1.0.2-2"], "updates");
+        let history = list(
+            &["hydraplus-v1.0.0", "hydraplus-v1.0.2", "hydraplus-v1.0.1"],
+            "history",
+        );
+        let merged = with_history(updates, history);
+        let shown: Vec<_> = merged
+            .iter()
+            .map(|release| (release.label.to_string(), release.notes.as_str()))
+            .collect();
+        let expected = [
+            ("v1.0.2-2", "updates"),
+            ("v1.0.2", "updates"),
+            ("v1.0.1", "history"),
+            ("v1.0.0", "history"),
+        ];
+        assert_eq!(shown, expected.map(|(label, notes)| (label.into(), notes)));
     }
 
     #[test]

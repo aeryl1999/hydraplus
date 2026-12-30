@@ -14,7 +14,8 @@ use crate::services::{notify, prefs, quit};
 use crate::ui_thread;
 
 pub const CHECK_PREF: &str = "hydraplusCheckForUpdates";
-const RELEASES_URL: &str = "https://api.github.com/repos/aeryl1999/hydraplus/releases";
+const UPDATES_URL: &str = "https://api.github.com/repos/aeryl1999/hydraplus-updates/releases";
+const HISTORY_URL: &str = "https://api.github.com/repos/aeryl1999/hydraplus/releases";
 const NOTIFIED_KEY: &str = "update-notified";
 const DAY: u64 = 86_400;
 const RETRY_SECONDS: u64 = 8;
@@ -179,11 +180,11 @@ fn worker(job: impl FnOnce(&reqwest::blocking::Client) + Send + 'static) {
     }
 }
 
-fn releases_url() -> String {
+fn releases_url(url: &str) -> String {
     std::env::var("HYDRAPLUS_RELEASES_URL")
         .ok()
         .filter(|_| cfg!(debug_assertions))
-        .unwrap_or_else(|| RELEASES_URL.into())
+        .unwrap_or_else(|| url.into())
 }
 
 fn running_folder() -> Option<std::path::PathBuf> {
@@ -224,10 +225,16 @@ pub fn check() {
     worker(|client| {
         status(Status::Checking);
         change(|view| view.checked_at = Some(now()));
-        let releases = match updater::releases(client, &releases_url()) {
-            Ok(releases) => Arc::new(releases),
+        let updates = match updater::releases(client, &releases_url(UPDATES_URL)) {
+            Ok(updates) => updates,
             Err(error) => return status(failure(&error)),
         };
+        let history =
+            updater::releases(client, &releases_url(HISTORY_URL)).unwrap_or_else(|error| {
+                log::warn!(target: "updates", "older releases: {error:?}");
+                Vec::new()
+            });
+        let releases = Arc::new(self_update::with_history(updates, history));
         change(|view| view.releases = releases.clone());
         let Some(root) = self_update::root() else {
             return status(Status::UpToDate);

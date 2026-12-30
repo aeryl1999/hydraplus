@@ -1,7 +1,8 @@
 name: Package
 
 # The AppImage, the deb, the Arch package and the Flatpak. Run by hand it
-# publishes a release candidate (a prerelease); a pushed hydraplus-v<VERSION>[-<n>] tag publishes a release.
+# publishes a release candidate (a prerelease); a pushed hydraplus-v<VERSION> tag publishes a release, and a
+# hydraplus-v<VERSION>-<n> tag a patch, for the updater only.
 on:
   workflow_dispatch:
     inputs:
@@ -21,6 +22,7 @@ permissions:
 
 env:
   CARGO_INCREMENTAL: "0"
+  UPDATES_REPOSITORY: aeryl1999/hydraplus-updates
 
 jobs:
   linux:
@@ -32,6 +34,7 @@ jobs:
       - name: Name the build
         env:
           DESCRIPTION: ${{ inputs.description }}
+          UPDATES_TOKEN: ${{ secrets.UPDATES_TOKEN }}
         run: |
           version=$(tr -d '[:space:]' < HYDRAPLUS_VERSION)
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -41,6 +44,14 @@ jobs:
             fi
             label=${GITHUB_REF_NAME#hydraplus-}
             title="Hydra+ $label Released"
+            if [ -z "$UPDATES_TOKEN" ]; then
+              echo "::error::the secret UPDATES_TOKEN is missing: it publishes to $UPDATES_REPOSITORY"
+              exit 1
+            fi
+            if [ "$label" != "v$version" ]; then
+              title="Hydra+ $label"
+              echo "PATCH=1" >> "$GITHUB_ENV"
+            fi
           else
             last=$(git ls-remote --tags --refs origin "hydraplus-v$version.rc*" |
               sed -nE 's/.*\.rc([0-9]+)-([0-9]+)$/\1 \2/p' | sort -k1,1n -k2,2n | tail -n 1)
@@ -81,10 +92,12 @@ jobs:
       - name: Build and package
         run: in-container bash tools/package/package-linux.sh --out dist --label "$LABEL" --revision "$GITHUB_RUN_NUMBER"
       - name: Arch package
+        if: env.PATCH == ''
         run: |
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/dist:/pkg" -w /pkg \
             archlinux:base-devel makepkg -fcd
       - name: Flatpak
+        if: env.PATCH == ''
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
@@ -93,8 +106,10 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATES_TOKEN: ${{ secrets.UPDATES_TOKEN }}
         run: |
           cd dist
+          shopt -s nullglob
           for file in hydraplus-[0-9]*.pkg.tar.zst; do
             if [ "$GITHUB_REF_TYPE" = tag ]; then
               mv -- "$file" "hydraplus-$LABEL-x86_64.pkg.tar.zst"
@@ -102,13 +117,23 @@ jobs:
               mv -- "$file" "hydraplus-v${file#hydraplus-}"
             fi
           done
-          files=(hydraplus-"$LABEL"-x86_64.AppImage{,.zsync} hydraplus-"$LABEL"-x86_64.flatpak
-            hydraplus-"$LABEL"-amd64.deb hydraplus-v*.pkg.tar.zst
-            hydraplus-"$LABEL"-parts.txt hydraplus-"$LABEL"-part-*.tar.zst)
-          sha256sum "${files[@]}" | tee SHA256SUMS
-          options=(--verify-tag)
+          shopt -u nullglob
+          publish() {
+            local repo=$1
+            shift
+            sha256sum "${files[@]}" | tee SHA256SUMS
+            gh release create "hydraplus-$LABEL" -R "$repo" --title "$TITLE" --notes-file "$NOTES" "$@" \
+              "${files[@]}" SHA256SUMS
+          }
+          install=(hydraplus-"$LABEL"-x86_64.{AppImage,flatpak} hydraplus-"$LABEL"-amd64.deb hydraplus-v*.pkg.tar.zst)
           if [ "$GITHUB_REF_TYPE" != tag ]; then
-            options=(--prerelease --target "$GITHUB_SHA")
+            files=("${install[@]}")
+            publish "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA"
+            exit
           fi
-          gh release create "hydraplus-$LABEL" --title "$TITLE" --notes-file "$NOTES" "${options[@]}" \
-            "${files[@]}" SHA256SUMS
+          files=(hydraplus-"$LABEL"-x86_64.AppImage{,.zsync} hydraplus-"$LABEL"-parts.txt hydraplus-"$LABEL"-part-*.tar.zst)
+          GH_TOKEN=$UPDATES_TOKEN publish "$UPDATES_REPOSITORY"
+          if [ -z "$PATCH" ]; then
+            files=("${install[@]}")
+            publish "$GITHUB_REPOSITORY" --verify-tag
+          fi
