@@ -694,10 +694,10 @@ impl LibraryPage {
                     .map_or(FRAME_MS, |at| ms(at, now))
                     .clamp(0.0, 50.0);
                 drag.scrolled = Some(now);
-                let offset = self.scroll.offset(now);
-                let next = (offset + delta * dt / FRAME_MS).clamp(0.0, grid.max_scroll);
-                if (next - offset).abs() > 0.001 {
-                    self.scroll.set(next);
+                if self
+                    .scroll
+                    .move_by(delta * dt / FRAME_MS, grid.max_scroll, now)
+                {
                     // the scroll event's hit test
                     self.update_hovered_slot(window, now);
                 }

@@ -893,8 +893,7 @@ impl GamePage {
                     if let Some(lb) = this.lightbox.as_mut() {
                         let (delta, max, now) = (-(dx + dy), lb.film_max, Instant::now());
                         if ev.delta.precise() {
-                            let offset = lb.film_scroll.offset(now) + delta;
-                            lb.film_scroll.set(offset.clamp(0.0, max));
+                            lb.film_scroll.move_by(delta, max, now);
                         } else {
                             lb.film_scroll.towards(delta, max, now);
                         }

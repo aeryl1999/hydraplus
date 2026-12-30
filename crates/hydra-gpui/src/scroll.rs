@@ -47,7 +47,6 @@ fn bezier_slope(a: f32, b: f32, s: f32) -> f32 {
     3.0 * a * r * r + 6.0 * (b - a) * s * r + 3.0 * (1.0 - b) * s * s
 }
 
-/// A cubic Bezier easing from (0, 0) to (1, 1) that ends at rest.
 #[derive(Clone, Copy, Debug)]
 struct Curve {
     x1: f32,
@@ -67,12 +66,11 @@ impl Curve {
         x2: 2.0 / 3.0,
     };
 
-    /// `slope` is the starting speed as a multiple of the average speed.
-    fn wheel(slope: f32) -> Self {
-        let length = slope.hypot(1.0);
+    fn wheel(start_slope: f32) -> Self {
+        let length = start_slope.hypot(1.0);
         Self {
             x1: SPEED_WEIGHT / length,
-            y1: SPEED_WEIGHT * slope / length,
+            y1: SPEED_WEIGHT * start_slope / length,
             x2: 1.0 - STOP_WEIGHT,
         }
     }
@@ -145,28 +143,27 @@ pub struct SmoothScroll {
     /// Where the scroller ends up (the shown offset trails it during a tween).
     target: f32,
     tween: Option<Tween>,
-    /// ms between the last notches of one series, newest first
-    gaps: [f32; 2],
+    last_gaps_ms: [f32; 2],
     last_notch: Option<Instant>,
 }
 
 impl SmoothScroll {
     /// Where the scroller is at `now`, before any rounding.
     fn position(&self, now: Instant) -> f32 {
-        match &self.tween {
-            Some(t) if t.running(now) => t.value(now),
-            _ => self.target,
-        }
+        self.moving(now).map_or(self.target, |t| t.value(now))
+    }
+
+    fn moving(&self, now: Instant) -> Option<Tween> {
+        self.tween.filter(|t| t.running(now))
     }
 
     /// The offset shown at `now`.
     pub fn offset(&self, now: Instant) -> f32 {
-        let offset = self.position(now);
-        whole_pixels(offset, crate::app::scale())
+        whole_pixels(self.position(now), crate::app::scale())
     }
 
     pub fn animating(&self, now: Instant) -> bool {
-        self.tween.as_ref().is_some_and(|t| t.running(now))
+        self.moving(now).is_some()
     }
 
     /// A list change or a scrollbar drag: jump, ending any tween.
@@ -175,12 +172,18 @@ impl SmoothScroll {
         self.tween = None;
     }
 
+    pub fn move_by(&mut self, delta: f32, max: f32, now: Instant) -> bool {
+        let here = self.position(now);
+        self.set((here + delta).clamp(0.0, max.max(0.0)));
+        here != self.target
+    }
+
     pub fn shift(&mut self, delta: f32, max: f32) {
         let upper = max.max(0.0);
         self.target = (self.target + delta).clamp(0.0, upper);
         if let Some(tween) = self.tween.as_mut() {
             tween.from += delta;
-            tween.to = (tween.to + delta).clamp(0.0, upper);
+            tween.to = self.target;
             tween.max = upper;
         }
     }
@@ -203,24 +206,16 @@ impl SmoothScroll {
                 let delta = -y * PX_PER_LINE;
                 self.towards(delta, max, now)
             }
-            ScrollDelta::Pixels(px) => {
-                // from the unrounded position: on software rendering the
-                // shown offset is whole pixels, and small deltas add up
-                let here = self.position(now);
-                self.set((here - f32::from(px.y)).clamp(0.0, max.max(0.0)));
-                here != self.target
-            }
+            ScrollDelta::Pixels(px) => self.move_by(-f32::from(px.y), max, now),
         }
     }
 
     /// A new tween after a wheel delta: from where the scroller is now to the
     /// previous target moved by `delta`, kept within [0, max].
     pub fn towards(&mut self, delta: f32, max: f32, now: Instant) -> bool {
-        let max = max.max(0.0);
-        let moving = self.tween.filter(|t| t.running(now));
-        let here = moving.map_or(self.target, |t| t.value(now));
-        let target = (self.target + delta).clamp(0.0, max);
-        let distance = target - here;
+        let moving = self.moving(now);
+        let target = (self.target + delta).clamp(0.0, max.max(0.0));
+        let distance = target - self.position(now);
         if distance.abs() < 0.01 && moving.is_none() {
             return false;
         }
@@ -242,16 +237,22 @@ impl SmoothScroll {
             Some(tween) if distance.abs() >= 0.01 => tween.speed(now) * span_ms / distance,
             _ => 0.0,
         };
-        self.target = target;
+        self.ease_to(target, max, Curve::wheel(slope), now, span_ms);
+        true
+    }
+
+    fn ease_to(&mut self, target: f32, max: f32, curve: Curve, now: Instant, span_ms: f32) {
+        let from = self.position(now);
+        let max = max.max(0.0);
+        self.target = target.clamp(0.0, max);
         self.tween = Some(Tween {
-            from: here,
-            to: target,
+            from,
+            to: self.target,
             max,
-            curve: Curve::wheel(slope),
+            curve,
             start: now,
             span_ms,
         });
-        true
     }
 
     fn wheel_span(&mut self, moving: bool, now: Instant) -> f32 {
@@ -259,12 +260,12 @@ impl SmoothScroll {
         let gap = match self.last_notch {
             Some(last) if moving => millis_between(last, now),
             _ => {
-                self.gaps = [LONGEST_GAP; 2];
+                self.last_gaps_ms = [LONGEST_GAP; 2];
                 LONGEST_GAP
             }
         };
-        let average = (gap + self.gaps[0] + self.gaps[1]) / 3.0;
-        self.gaps = [gap, self.gaps[0]];
+        let average = (gap + self.last_gaps_ms[0] + self.last_gaps_ms[1]) / 3.0;
+        self.last_gaps_ms = [gap, self.last_gaps_ms[0]];
         self.last_notch = Some(now);
         (average * GLIDE_PER_GAP).clamp(WHEEL_GLIDE_MIN_MS, WHEEL_GLIDE_MAX_MS)
     }
@@ -276,37 +277,17 @@ impl SmoothScroll {
     /// A keyboard scroll: from where the scroller is now to `target` over
     /// `span_ms`, easing out like a cubic.
     pub fn glide_out(&mut self, target: f32, max: f32, now: Instant, span_ms: f32) {
-        let here = self.offset(now);
-        let target = target.clamp(0.0, max.max(0.0));
         // software rendering: jump (see `towards`)
         if crate::theme::software_rendering() {
-            self.set(target);
+            self.set(target.clamp(0.0, max.max(0.0)));
             return;
         }
-        self.target = target;
-        self.tween = Some(Tween {
-            from: here,
-            to: target,
-            max: max.max(0.0),
-            curve: Curve::EASE_OUT,
-            start: now,
-            span_ms,
-        });
+        self.ease_to(target, max, Curve::EASE_OUT, now, span_ms);
     }
 
     /// A glide to `target` over `span_ms` from where the scroller is now.
     pub fn glide(&mut self, target: f32, max: f32, now: Instant, span_ms: f32) {
-        let here = self.offset(now);
-        let target = target.clamp(0.0, max.max(0.0));
-        self.target = target;
-        self.tween = Some(Tween {
-            from: here,
-            to: target,
-            max: max.max(0.0),
-            curve: Curve::EASE_IN_OUT,
-            start: now,
-            span_ms,
-        });
+        self.ease_to(target, max, Curve::EASE_IN_OUT, now, span_ms);
     }
 }
 
@@ -320,6 +301,7 @@ mod tests {
 
     const MAX: f32 = 5000.0;
     const STEP_MS: u64 = 5;
+    const NOTCH: f32 = 3.0 * PX_PER_LINE;
 
     fn after(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)
@@ -334,7 +316,7 @@ mod tests {
             let start = Instant::now();
             let (mut time, mut last) = (0, 0.0);
             for gap in gaps {
-                scroll.towards(3.0 * PX_PER_LINE, MAX, after(start, time));
+                scroll.towards(NOTCH, MAX, after(start, time));
                 let until = time + gap;
                 while time < until {
                     time += STEP_MS.min(until - time);
@@ -352,7 +334,7 @@ mod tests {
             let mut scroll = SmoothScroll::default();
             let start = Instant::now();
             for i in 0..6 {
-                scroll.towards(3.0 * PX_PER_LINE, MAX, after(start, i * gap));
+                scroll.towards(NOTCH, MAX, after(start, i * gap));
             }
             let expected = (2.0 * gap as f32).clamp(50.0, 200.0);
             prop_assert!((scroll.tween.unwrap().span_ms - expected).abs() < 0.1);
@@ -367,7 +349,7 @@ mod tests {
             let start = Instant::now();
             let mut time = 0;
             for (gap, down) in notches {
-                let delta = if down { 162.0 } else { -162.0 };
+                let delta = if down { NOTCH } else { -NOTCH };
                 scroll.towards(delta, max, after(start, time));
                 for _ in 0..gap {
                     time += 1;
@@ -378,6 +360,16 @@ mod tests {
         }
 
         #[test]
+        fn small_moves_add_up(step in 0.01f32..0.5, count in 1usize..200) {
+            let mut scroll = SmoothScroll::default();
+            let now = Instant::now();
+            for _ in 0..count {
+                scroll.move_by(step, MAX, now);
+            }
+            prop_assert!((scroll.position(now) - step * count as f32).abs() < 0.01);
+        }
+
+        #[test]
         fn a_page_moves_by_whole_pixels(offset in 0f32..5000.0, scale in 1f32..3.0) {
             let shown = whole_pixels(offset, scale) * scale;
             prop_assert!((shown - shown.round()).abs() < 0.01);
@@ -385,14 +377,13 @@ mod tests {
         }
     }
 
-    /// (ms, px) from a 180 Hz recording of Floorp 12.21.6 on a GitHub page.
-    fn matches_recording(gap: u64, count: u64, recording: &[(u64, i32)]) {
+    fn matches_floorp_recording(gap: u64, count: u64, recording: &[(u64, i32)]) {
         let mut scroll = SmoothScroll::default();
         let start = Instant::now();
         let mut sent = 0;
         for &(ms, px) in recording {
             while sent < count && sent * gap <= ms {
-                scroll.towards(3.0 * PX_PER_LINE, MAX, after(start, sent * gap));
+                scroll.towards(NOTCH, MAX, after(start, sent * gap));
                 sent += 1;
             }
             let here = scroll.position(after(start, ms));
@@ -402,7 +393,7 @@ mod tests {
 
     #[test]
     fn one_notch_scrolls_like_floorp() {
-        matches_recording(
+        matches_floorp_recording(
             1,
             1,
             &[
@@ -429,7 +420,7 @@ mod tests {
 
     #[test]
     fn slow_notches_scroll_like_floorp() {
-        matches_recording(
+        matches_floorp_recording(
             100,
             5,
             &[
@@ -457,7 +448,7 @@ mod tests {
 
     #[test]
     fn fast_notches_scroll_like_floorp() {
-        matches_recording(
+        matches_floorp_recording(
             40,
             10,
             &[
