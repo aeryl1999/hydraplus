@@ -62,7 +62,7 @@ GitHub builds the packages, only when asked:
 Both need a description, and the build stops without one:
 
 ```sh
-gh workflow run package.yml --ref hydraplus -f description="$(cat <file>)"
+gh workflow run package.yml --ref beta -f description="$(cat <file>)"
 git tag -a hydraplus-v<version> --cleanup=whitespace -F <file>
 ```
 
