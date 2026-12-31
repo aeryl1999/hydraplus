@@ -84,6 +84,27 @@ jobs:
       - uses: ./.github/actions/container
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Restore the compiled libraries
+        id: libraries
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEY: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml', 'packaging/container/Containerfile', 'tools/package/build-ffmpeg-linux.sh') }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/libraries:${KEY:0:16}${CARGO_PROFILE_RELEASE_LTO:+-no-lto}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker pull -q "$image"; then
+            container=$(docker create "$image" true)
+            docker cp -q "$container:/libraries" "$RUNNER_TEMP/libraries"
+            docker rm "$container"
+            docker rmi "$image"
+            rm -rf target "$RUNNER_TEMP/cargo"
+            mv "$RUNNER_TEMP/libraries/target" target
+            mv "$RUNNER_TEMP/libraries/cargo" "$RUNNER_TEMP/cargo"
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          fi
+          docker logout ghcr.io
       - run: cp .env.example .env
       - name: Build the Windows helpers
         run: |
@@ -137,3 +158,18 @@ jobs:
             files=("${install[@]}")
             publish "$GITHUB_REPOSITORY" --verify-tag
           fi
+      - name: Keep the compiled libraries
+        if: steps.libraries.outputs.image != '' && steps.libraries.outputs.restored != 'true'
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.libraries.outputs.image }}
+        run: |
+          find target -path '*/release/*' \( -name 'hydra*' -o -name 'libhydra*' \) -prune -exec rm -rf {} +
+          du -sh target "$RUNNER_TEMP/cargo"
+          mkdir "$RUNNER_TEMP/libraries"
+          mv target "$RUNNER_TEMP/cargo" "$RUNNER_TEMP/libraries/"
+          tar -C "$RUNNER_TEMP" -c libraries | docker import - "$IMAGE"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push -q "$IMAGE"
+          docker logout ghcr.io
