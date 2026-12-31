@@ -58,6 +58,7 @@ const GRID_TOP: f32 = 4.0;
 /// rendering only (48 MB: about 180 covers at 100% scale).
 const RETAINED_COVER_BYTES: usize = 48 << 20;
 
+const NARROW_TOOLBAR: f32 = 880.0;
 /// How long a toolbar change waits before the cards follow: past the
 /// menu's check (140ms) and the Show installed only switch (150ms).
 const CARDS_AFTER_MS: u64 = 170;
@@ -252,7 +253,7 @@ pub struct LibraryPage {
     /// The toolbar menus' keyboard (`library/menu_keys.rs`).
     menu_nav: menu_keys::MenuNav,
     thumb_drag: Option<(f32, f32)>,
-    categories: [Tween; 3],
+    categories: [Tween; 4],
 
     last_grid: Option<Grid>,
     covers_logged: bool,
@@ -387,11 +388,7 @@ impl LibraryPage {
             chevron: Tween::new(0.0, 150.0, ease),
             menu_nav: menu_keys::MenuNav::new(cx),
             thumb_drag: None,
-            categories: [
-                cat(Category::All),
-                cat(Category::Pc),
-                cat(Category::Classics),
-            ],
+            categories: Category::ALL.map(cat),
             last_grid: None,
             covers_logged: false,
             needs_frame: false,
@@ -893,10 +890,7 @@ impl LibraryPage {
         if !category.shows_sources() {
             self.filters.sources.clear();
         }
-        for (i, c) in [Category::All, Category::Pc, Category::Classics]
-            .iter()
-            .enumerate()
-        {
+        for (i, c) in Category::ALL.iter().enumerate() {
             self.categories[i].set(if *c == category { 1.0 } else { 0.0 }, now);
         }
         self.filters_changed(true, true);
@@ -1107,6 +1101,10 @@ impl LibraryPage {
     fn toolbar(&mut self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tr = |k: &str| self.shared.tr(k);
         let category = self.filters.category;
+        let narrow = self
+            .page_bounds
+            .get()
+            .is_some_and(|b| b.size.width < px(NARROW_TOOLBAR));
         let option = |i: usize,
                       id: &'static str,
                       glyph: &'static str,
@@ -1121,7 +1119,7 @@ impl LibraryPage {
                 .id(id)
                 .group(group.clone())
                 .h_full()
-                .px(px(12.))
+                .px(px(if narrow { 8. } else { 12. }))
                 .rounded(px(6.))
                 .border_1()
                 .border_color(theme::mix(white(0.0), theme::border(), t))
@@ -1137,22 +1135,24 @@ impl LibraryPage {
                         cx.notify();
                     }
                 }))
-                .child(if glyph == "classics" {
-                    // The classics icon carries its own gradient stroke.
-                    img(icon(glyph))
-                        .size(px(16.))
-                        .flex_none()
-                        .into_any_element()
-                } else {
-                    svg()
-                        .path(icon(glyph))
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(fg)
-                        .transitions(|t| t.text_color(millis(150).with_easing(ease)))
-                        .group_hover(group.clone(), move |s| s.text_color(fg_active))
-                        .into_any_element()
-                })
+                .children((!narrow).then(|| {
+                    if matches!(glyph, "classics" | "decomp") {
+                        // The classics icon carries its own gradient stroke.
+                        img(icon(glyph))
+                            .size(px(16.))
+                            .flex_none()
+                            .into_any_element()
+                    } else {
+                        svg()
+                            .path(icon(glyph))
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(fg)
+                            .transitions(|t| t.text_color(millis(150).with_easing(ease)))
+                            .group_hover(group.clone(), move |s| s.text_color(fg_active))
+                            .into_any_element()
+                    }
+                }))
                 .child(
                     div()
                         .text_size(px(theme::HINT_SIZE))
@@ -1173,6 +1173,7 @@ impl LibraryPage {
             self.categories[0].value(now),
             self.categories[1].value(now),
             self.categories[2].value(now),
+            self.categories[3].value(now),
         ];
         if self.categories.iter().any(|c| c.running(now)) {
             self.needs_frame = true;
@@ -1211,6 +1212,15 @@ impl LibraryPage {
                 tr("library.category_classics"),
                 Category::Classics,
                 t[2],
+                cx,
+            ))
+            .child(option(
+                3,
+                "cat-decomp",
+                "decomp",
+                tr("library.category_decomp"),
+                Category::Decomp,
+                t[3],
                 cx,
             ));
         let _ = category;

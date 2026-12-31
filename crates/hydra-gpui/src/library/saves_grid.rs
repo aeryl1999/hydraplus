@@ -224,11 +224,7 @@ impl LibraryPage {
         self.loading = true;
         unfiltered(&mut self.filters);
         let category = self.filters.category;
-        for (tween, c) in
-            self.categories
-                .iter_mut()
-                .zip([Category::All, Category::Pc, Category::Classics])
-        {
+        for (tween, c) in self.categories.iter_mut().zip(Category::ALL) {
             tween.set(if c == category { 1.0 } else { 0.0 }, Instant::now());
         }
     }
@@ -333,7 +329,7 @@ mod tests {
         /// The bug: the Library's filters hid games on the Saves page.
         #[test]
         fn no_library_filter_reaches_the_saves_grid(
-            category in prop::sample::select(vec!["", "pc", "classics"]),
+            category in prop::sample::select(vec!["", "pc", "classics", "decomp"]),
             collection in prop::option::of("[a-z]{1,8}"),
             sources in prop::collection::vec("[a-z]{1,5}", 0..3),
             platforms in prop::collection::vec("[a-z]{1,5}", 0..3),

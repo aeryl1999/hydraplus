@@ -1058,6 +1058,17 @@ pub fn add_custom_game(
     title: &str,
     executable_path: Option<&str>,
 ) -> Result<(String, String), CustomGameError> {
+    let object_id = uuid::Uuid::new_v4().to_string();
+    add_custom_game_as(db, &object_id, title, executable_path)?;
+    Ok((object_id, title.to_string()))
+}
+
+pub(crate) fn add_custom_game_as(
+    db: &Db,
+    object_id: &str,
+    title: &str,
+    executable_path: Option<&str>,
+) -> Result<(), CustomGameError> {
     let duplicate = executable_path.is_some_and(|path| {
         db.entries::<Obj>(keys::GAMES)
             .unwrap_or_default()
@@ -1070,10 +1081,9 @@ pub fn add_custom_game(
     if duplicate {
         return Err(CustomGameError::Duplicate);
     }
-    let object_id = uuid::Uuid::new_v4().to_string();
-    put_custom_game(db, &object_id, title, executable_path, None)?;
+    put_custom_game(db, object_id, title, executable_path, None)?;
     crate::custom_games_sync::changed("custom");
-    Ok((object_id, title.to_string()))
+    Ok(())
 }
 
 /// Writes a new custom game's record and its shop assets.

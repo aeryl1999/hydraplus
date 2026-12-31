@@ -90,10 +90,16 @@ impl GamePage {
         let (db, api) = (app::db(), app::api());
         let (shop, object_id) = (self.route.shop.clone(), self.route.object_id.clone());
         let title = self.title.to_string();
+        let has_cloud = crate::custom_game_form::has_cloud(cx);
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
             "add-to-library",
             move || {
+                if hydra_core::decomp::is_listing(&object_id) {
+                    return crate::custom_game_form::add_decomp(
+                        &db, &api, &object_id, &title, has_cloud,
+                    );
+                }
                 library_actions::add_to_library(&db, &api, &shop, &object_id, &title, None)
                     .map_err(|e| format!("{e:?}"))
             },

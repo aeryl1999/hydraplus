@@ -74,6 +74,9 @@ impl LibraryGame {
     pub fn identity_key(&self) -> String {
         format!("{}:{}", self.shop(), self.object_id())
     }
+    pub fn is_decomp(&self) -> bool {
+        self.shop() == "custom" && crate::decomp::key_of(self.object_id()).is_some()
+    }
     /// The catalogue game this row stands for: `catalogueGame`, else the
     /// game itself.
     pub fn catalogue_identity(&self) -> (String, String) {
@@ -1279,13 +1282,27 @@ pub enum Category {
     All,
     Pc,
     Classics,
+    Decomp,
 }
 
 impl Category {
+    pub const ALL: [Category; 4] = [Self::All, Self::Pc, Self::Classics, Self::Decomp];
+
+    pub fn contains(self, game: &LibraryGame) -> bool {
+        let classics = game.shop() == "launchbox";
+        match self {
+            Self::All => true,
+            Self::Pc => !classics && !game.is_decomp(),
+            Self::Classics => classics,
+            Self::Decomp => game.is_decomp(),
+        }
+    }
+
     pub fn parse(value: &str) -> Self {
         match value {
             "pc" | "steam_library" => Category::Pc,
             "classics" => Category::Classics,
+            "decomp" => Category::Decomp,
             _ => Category::All,
         }
     }
@@ -1295,6 +1312,7 @@ impl Category {
             Self::All => "all",
             Self::Pc => "pc",
             Self::Classics => "classics",
+            Self::Decomp => "decomp",
         }
     }
 
@@ -1328,11 +1346,7 @@ pub fn filter_games<'a>(
     let classics = |p: &Presentation| p.game.shop() == "launchbox";
     let in_category: Vec<&Presentation> = games
         .iter()
-        .filter(|p| match category {
-            Category::Pc => !classics(p),
-            Category::Classics => classics(p),
-            Category::All => true,
-        })
+        .filter(|p| category.contains(&p.game))
         .collect();
     let sources: HashSet<&str> = if category.shows_sources() {
         sources.iter().map(String::as_str).collect()

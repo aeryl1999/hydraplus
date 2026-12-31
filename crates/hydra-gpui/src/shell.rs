@@ -649,8 +649,16 @@ impl Shell {
         if let Some(recompilation) = self.recompilation.clone() {
             recompilation.update(cx, |p, cx| p.on_library_changed(cx));
         }
-        // A page opened before the library loaded (`--game`) gets its entry now.
-        if let (Some(game), Some(route)) = (self.game.clone(), self.location().game()) {
+        if self.use_library_id() {
+            let window = cx.global::<ShellHandle>().window;
+            let shell = cx.entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| shell.show(window, cx));
+                });
+            });
+        } else if let (Some(game), Some(route)) = (self.game.clone(), self.location().game()) {
+            // A page opened before the library loaded (`--game`) gets its entry now.
             let entry = self.find_entry(&route);
             game.update(cx, |g, cx| g.set_entry(entry, cx));
             self.sidebar
@@ -865,6 +873,7 @@ impl Shell {
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.use_library_id();
         self.autoscroll = None;
         self.release_context_game_options(window, cx);
         // what the page we left freed goes back to the system
@@ -1254,6 +1263,26 @@ impl Shell {
         self.sidebar
             .update(cx, |s, cx| s.set_active(route, active, cx));
         cx.notify();
+    }
+
+    fn use_library_id(&mut self) -> bool {
+        let Some(route) = self.location().game() else {
+            return false;
+        };
+        let groups = self.all_groups.clone();
+        let copy = groups.iter().flat_map(|group| &group.members).find(|m| {
+            m.is_decomp() && hydra_core::decomp::is_copy(m.object_id(), &route.object_id)
+        });
+        let Some(copy) = copy else {
+            return false;
+        };
+        self.history[self.index] = GameRoute {
+            shop: copy.shop().to_string(),
+            object_id: copy.object_id().to_string(),
+            title: copy.title().to_string(),
+        }
+        .path();
+        true
     }
 
     /// The library row a game page belongs to, concealed games included

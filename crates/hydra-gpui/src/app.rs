@@ -183,7 +183,15 @@ pub fn library_keys() -> Rc<std::collections::HashSet<String>> {
         let keys: Rc<std::collections::HashSet<String>> = Rc::new(
             library
                 .iter()
-                .flat_map(|g| g.members.iter().map(|m| m.identity_key()))
+                .flat_map(|g| g.members.iter())
+                .flat_map(|m| {
+                    let decomp = m
+                        .is_decomp()
+                        .then(|| hydra_core::decomp::key_of(m.object_id()))
+                        .flatten()
+                        .map(|key| format!("{}:{key}", m.shop()));
+                    std::iter::once(m.identity_key()).chain(decomp)
+                })
                 .collect(),
         );
         *cache = Some((Rc::downgrade(&library), keys.clone()));

@@ -101,7 +101,7 @@ fn art_key(url: &str, recipe: Recipe) -> String {
 
 /// The pointer entered (`on`) or left a game's card. UI thread.
 pub fn hovered(shop: &str, object_id: &str, on: bool) {
-    if !enabled() || shop.is_empty() || shop == "custom" || object_id.is_empty() {
+    if !enabled() || shop.is_empty() || object_id.is_empty() {
         return;
     }
     if !on {
@@ -268,6 +268,13 @@ fn run_job(job: Job) {
             library: field("libraryImageUrl"),
             icon: field("iconUrl"),
         }
+    } else if job.shop == "custom" {
+        let (hero, logo) = super::custom_details::prefetch(&job.db, &job.api, &job.object_id);
+        steam::Assets {
+            hero,
+            logo,
+            ..Default::default()
+        }
     } else {
         let app_id = if job.shop == "steam" {
             job.object_id.parse::<u64>().unwrap_or(0)
@@ -292,6 +299,7 @@ fn run_job(job: Job) {
             state.assets.pop_front();
         }
     }
+    let custom = |key: &str| custom(key).filter(|_| job.shop != "custom");
     if let Some(hero) = custom("customHeroImageUrl").or(assets.hero) {
         art.insert(0, (hero, Recipe::Full));
     }

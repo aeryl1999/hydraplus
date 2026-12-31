@@ -136,7 +136,7 @@ fn parse_titles(answer: &Value) -> Vec<Title> {
 }
 
 /// Letters and digits only, in lower case.
-fn letters(title: &str) -> String {
+pub(crate) fn letters(title: &str) -> String {
     title
         .to_lowercase()
         .chars()

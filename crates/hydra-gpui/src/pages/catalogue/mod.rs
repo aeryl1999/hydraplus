@@ -35,10 +35,17 @@ use crate::{shell, ui_thread};
 pub use data::{Filters, show_proton};
 use data::{Genres, LaunchboxFilters, Tags};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Mode {
     Modern,
     Classics,
+    Decomp,
+}
+
+impl Mode {
+    fn has_cards(self) -> bool {
+        self != Mode::Modern
+    }
 }
 
 /// Where a visit was left: the last search asked for, the one whose results
@@ -122,6 +129,8 @@ pub struct CataloguePage {
     /// Each section's rows after its tab and search, with the checked count.
     pub(super) rail_visible: std::cell::RefCell<HashMap<&'static str, rail::Visible>>,
     launchbox_loading: bool,
+    decomp: Option<LaunchboxFilters>,
+    decomp_loading: bool,
     sections: HashMap<&'static str, Section>,
     release: Section,
     /// The release-year thumb being dragged (0 gte, 1 lte) and the track.
@@ -173,6 +182,7 @@ const CLASSICS_SECTIONS: [&str; 5] = [
     "publishers",
     "downloadSourceIds",
 ];
+const DECOMP_SECTIONS: [&str; 2] = ["platforms", "genres"];
 
 impl CataloguePage {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -236,6 +246,8 @@ impl CataloguePage {
             sources: Vec::new(),
             launchbox: None,
             launchbox_loading: false,
+            decomp: None,
+            decomp_loading: false,
             sections,
             release,
             drag_thumb: None,
@@ -463,6 +475,52 @@ impl CataloguePage {
         );
     }
 
+    fn card_filters(&self) -> Option<&LaunchboxFilters> {
+        match self.mode {
+            Mode::Decomp => self.decomp.as_ref(),
+            _ => self.launchbox.as_ref(),
+        }
+    }
+
+    fn load_decomp(&mut self, update: bool, cx: &mut Context<Self>) {
+        if self.mode != Mode::Decomp || self.decomp_loading {
+            return;
+        }
+        self.decomp_loading = true;
+        let db = app::db();
+        let weak = cx.entity().downgrade();
+        ui_thread::spawn(
+            "decomp-list",
+            move || match hydra_core::decomp::stored(&db) {
+                Some((games, fresh)) if fresh || !update => {
+                    Ok((data::decomp_filters(&games), fresh))
+                }
+                _ => hydra_core::decomp::update(&db)
+                    .map(|games| (data::decomp_filters(&games), true)),
+            },
+            move |result, cx| {
+                let _ = weak.update(cx, |page, cx| {
+                    page.decomp_loading = false;
+                    match result {
+                        Ok((filters, fresh)) => {
+                            page.decomp = Some(filters);
+                            page.lists_version += 1;
+                            if !fresh {
+                                page.load_decomp(true, cx);
+                            } else if update && page.mode == Mode::Decomp {
+                                page.refresh(cx);
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!(target: "renderer", "Decomp Buddy list: {error}")
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        );
+    }
+
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;
@@ -480,6 +538,7 @@ impl CataloguePage {
         self.mode = mode;
         self.page = 1;
         self.load_launchbox(cx);
+        self.load_decomp(false, cx);
         self.refresh(cx);
         self.due_onboarding(cx);
     }
@@ -495,6 +554,9 @@ impl CataloguePage {
                 .set(if checked { 1.0 } else { 0.0 }, Instant::now());
         } else {
             self.recomp_switch.jump(0.0);
+        }
+        if self.decomp.is_none() {
+            self.load_decomp(false, cx);
         }
         self.request += 1;
         self.search_failed = false;
@@ -514,6 +576,7 @@ impl CataloguePage {
         let requested_title = self.filters.title.clone();
         let body = data::search_body(&self.filters, requested_page, self.mode == Mode::Classics);
         let source_ids = self.filters.download_source_ids.clone();
+        let filters = self.filters.clone();
         let mode = self.mode;
         let (api, db) = (app::api(), app::db());
         self.search_task = Some(cx.spawn(async move |this, cx| {
@@ -522,7 +585,13 @@ impl CataloguePage {
             }
             let response = cx
                 .background_executor()
-                .spawn(async move { data::search(&api, &db, body, &source_ids) })
+                .spawn(async move {
+                    if mode == Mode::Decomp {
+                        data::search_decomp(&db, &filters, requested_page)
+                    } else {
+                        data::search(&api, &db, body, &source_ids)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |page: &mut CataloguePage, cx| {
                 if page.request != request {
@@ -648,11 +717,17 @@ impl CataloguePage {
             item.title.to_string(),
             item.platform.clone(),
         );
+        let has_cloud = crate::custom_game_form::has_cloud(cx);
         let (db, api) = (app::db(), app::api());
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
             "add-to-library",
             move || {
+                if shop == hydra_core::custom_games_sync::SHOP {
+                    return crate::custom_game_form::add_decomp(
+                        &db, &api, &object_id, &title, has_cloud,
+                    );
+                }
                 hydra_core::library_actions::add_to_library(
                     &db,
                     &api,
@@ -661,8 +736,9 @@ impl CataloguePage {
                     &title,
                     platform.as_deref(),
                 )
+                .map_err(|e| e.to_string())
             },
-            move |result, cx| {
+            move |result: Result<(), String>, cx| {
                 if let Err(error) = result {
                     log::error!(target: "renderer", "addGameToLibrary: {error}");
                     crate::components::toast::error(tr("game_details.failed_add_to_library"), cx);
@@ -677,7 +753,7 @@ impl CataloguePage {
         cx.notify();
     }
 
-    fn sort_options() -> Vec<SelectOption> {
+    fn sort_options(mode: Mode) -> Vec<SelectOption> {
         [
             ("popularity:desc", "catalogue.sort_popularity"),
             ("releaseDate:desc", "catalogue.sort_newest"),
@@ -688,6 +764,7 @@ impl CataloguePage {
             ("hydraScore:asc", "catalogue.sort_lowest_rating"),
         ]
         .into_iter()
+        .filter(|(value, _)| mode != Mode::Decomp || data::decomp_sort(value).is_some())
         .map(|(value, key)| SelectOption::new(value, tr(key)))
         .collect()
     }
@@ -704,7 +781,7 @@ impl CataloguePage {
                 .to_string()
         };
         let color = data::category_color;
-        if self.mode == Mode::Classics {
+        if self.mode.has_cards() {
             if self.filters.recompilation.is_some() {
                 out.push((
                     tr("catalogue.recompilations_filter").to_string(),
@@ -716,8 +793,7 @@ impl CataloguePage {
             }
             for p in &self.filters.platforms {
                 let name = self
-                    .launchbox
-                    .as_ref()
+                    .card_filters()
                     .and_then(|l| l.platforms.iter().find(|(k, _)| k == p))
                     .map(|(_, n)| data::platform_label(n).to_string())
                     .unwrap_or_else(|| p.clone());
@@ -870,7 +946,7 @@ impl CataloguePage {
             )],
         );
         let sort_value = format!("{}:{}", self.filters.sort_by, self.filters.sort_order);
-        let options = Self::sort_options();
+        let options = Self::sort_options(self.mode);
         let sort_value = if options.iter().any(|o| o.value.as_ref() == sort_value) {
             sort_value
         } else {
@@ -1196,7 +1272,7 @@ impl Render for CataloguePage {
 impl CataloguePage {
     fn blocks_key(&self, extra: impl std::hash::Hash) -> u64 {
         block_window::key_of((
-            self.mode == Mode::Classics,
+            self.mode,
             self.lists_version,
             language(),
             crate::custom_theme::styles_revision(),

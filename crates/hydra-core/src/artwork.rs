@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use hydra_db::{Db, keys};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::api::{ApiError, HydraApi, Options};
@@ -167,7 +168,7 @@ pub(crate) fn store_custom_game_locked(
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ArtworkItem {
     pub id: i64,
     pub url: String,
@@ -250,18 +251,9 @@ fn fetch_artwork(
     asset_type: &str,
     page: usize,
 ) -> Result<ArtworkPage, ApiError> {
-    let kind = kind(asset_type);
     let mut query: Vec<(&str, String)> = vec![("nsfw", "false".into())];
     query.extend(title.map(|title| ("title", title)));
-    match kind {
-        "grids" => {
-            query.push(("dimensions", "600x900,342x482,660x930".into()));
-            query.push(("mimes", "image/png,image/jpeg,image/webp".into()));
-        }
-        "heroes" => query.push(("mimes", "image/png,image/jpeg,image/webp".into())),
-        "logos" => query.push(("mimes", "image/png,image/webp".into())),
-        _ => query.push(("mimes", "image/png,image/vnd.microsoft.icon".into())),
-    }
+    query.extend(filters(asset_type).map(|(name, value)| (name, value.to_string())));
     query.push(("limit", PAGE_SIZE.to_string()));
     query.push(("page", page.to_string()));
     let (body, cache) = match api.get_with_header(path, &query, "x-hydra-cache", Options::default())
@@ -276,30 +268,47 @@ fn fetch_artwork(
         }
         Err(error) => return Err(error),
     };
-    let items: Vec<ArtworkItem> = body
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|item| {
-                    Some(ArtworkItem {
-                        id: item.get("id")?.as_i64()?,
-                        url: item.get("url")?.as_str()?.to_string(),
-                        thumb: item
-                            .get("thumb")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let items = items(&body);
     Ok(ArtworkPage {
         has_more: items.len() == PAGE_SIZE,
         items,
         stale: cache.as_deref() == Some("stale"),
     })
+}
+
+pub(crate) fn filters(asset_type: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let (dimensions, mimes) = match kind(asset_type) {
+        "grids" => (
+            Some("600x900,342x482,660x930"),
+            "image/png,image/jpeg,image/webp",
+        ),
+        "heroes" => (None, "image/png,image/jpeg,image/webp"),
+        "logos" => (None, "image/png,image/webp"),
+        _ => (None, "image/png,image/vnd.microsoft.icon"),
+    };
+    dimensions
+        .map(|dimensions| ("dimensions", dimensions))
+        .into_iter()
+        .chain([("mimes", mimes)])
+}
+
+pub(crate) fn items(body: &Value) -> Vec<ArtworkItem> {
+    body.get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some(ArtworkItem {
+                id: item.get("id")?.as_i64()?,
+                url: item.get("url")?.as_str()?.to_string(),
+                thumb: item
+                    .get("thumb")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect()
 }
 
 /// The selected artwork id per asset type.

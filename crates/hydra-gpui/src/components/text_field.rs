@@ -73,25 +73,31 @@ pub fn password_field(
         masked_field(id, state, len, placeholder, field_theme)
     }
     .pr(px(0.))
-    .child(
-        div()
-            .id(toggle_id)
-            .flex_none()
-            .p(px(8.))
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| on_toggle(window, cx))
-            .child(
-                gpui::svg()
-                    .path(crate::assets::icon(if visible {
-                        "eye-closed-16"
-                    } else {
-                        "eye-16"
-                    }))
-                    .size(px(16.))
-                    .text_color(hex(theme::MUTED)),
-            ),
-    )
+    .child(eye_button(toggle_id, visible, on_toggle))
+}
+
+pub fn eye_button(
+    id: impl Into<ElementId>,
+    visible: bool,
+    on_toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .p(px(8.))
+        .cursor_pointer()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| on_toggle(window, cx))
+        .child(
+            gpui::svg()
+                .path(crate::assets::icon(if visible {
+                    "eye-closed-16"
+                } else {
+                    "eye-16"
+                }))
+                .size(px(16.))
+                .text_color(hex(theme::MUTED)),
+        )
 }
 
 /// Either field: `mask` is the masked text's char count (None: plain

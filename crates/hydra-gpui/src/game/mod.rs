@@ -1023,7 +1023,12 @@ impl GamePage {
         };
         // a custom game has no store artwork under its own
         let (hero, logo) = if self.route.shop == "custom" {
-            (own("hero"), own("logo"))
+            (
+                own("hero")
+                    .or_else(|| self.store_art.0.clone())
+                    .or_else(|| self.custom.hero.clone()),
+                own("logo").or_else(|| self.store_art.1.clone()),
+            )
         } else {
             (
                 custom("customHeroImageUrl").or_else(|| self.store_art.0.clone()),
@@ -1184,9 +1189,7 @@ impl GamePage {
             // from IGDB; the page skips the stats, achievements, ProtonDB,
             // leaderboard and reviews
             self.fetch_custom_details();
-            let _ = self
-                .tx
-                .unbounded_send(data::Msg::Assets(steam::Assets::default()));
+            self.fetch_custom_assets();
             return;
         }
         if app_id > 0 {

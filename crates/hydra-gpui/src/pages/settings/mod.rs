@@ -14,6 +14,7 @@ mod logic;
 pub(crate) mod replacement;
 pub(crate) mod screenshots;
 mod sources;
+pub(crate) mod steamgriddb;
 pub(crate) mod wine_manager;
 
 use std::collections::HashSet;
@@ -2231,7 +2232,7 @@ impl Render for SettingsPage {
             "big_picture" => Some(self.big_picture(window, cx)),
             "saves" => Some(crate::saves::settings_panel(cx)),
             "custom_theme" => Some(crate::custom_theme::settings::entity(cx).into_any_element()),
-            "steam_import" => Some(crate::services::steam_import::settings_panel()),
+            "steam_import" => Some(crate::services::steam_import::settings_panel(cx)),
             "wine_manager" => Some(wine_manager::entity(cx).into_any_element()),
             "about" => Some(about::entity(cx).into_any_element()),
             "downloads" => Some(self.downloads(window, cx)),

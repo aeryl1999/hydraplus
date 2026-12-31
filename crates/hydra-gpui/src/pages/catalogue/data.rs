@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use gpui::Rgba;
 use hydra_core::api::{ApiError, HydraApi, Options};
+use hydra_core::decomp;
 use hydra_core::download_sources;
 use hydra_core::name_list::{CachedNames, NameList};
 use hydra_db::{Db, keys};
@@ -176,9 +177,13 @@ pub fn decode_html(s: &str) -> String {
 
 pub fn platform_group(platform: &str) -> &'static str {
     let p = platform.to_lowercase();
-    if p.starts_with("sony ") {
+    if p.starts_with("sony ") || p.starts_with("playstation") {
         "sony"
-    } else if p.contains("nintendo") {
+    } else if p.contains("nintendo")
+        || p.starts_with("game boy")
+        || p.starts_with("wii")
+        || matches!(p.as_str(), "nes" | "snes" | "gamecube" | "virtual boy")
+    {
         "nintendo"
     } else {
         "other"
@@ -460,6 +465,42 @@ pub fn search_body_at(
         body.insert("platforms".into(), json!(f.platforms));
     }
     Value::Object(body)
+}
+
+pub fn decomp_filters(games: &[decomp::Game]) -> LaunchboxFilters {
+    LaunchboxFilters {
+        platforms: decomp::consoles(games)
+            .into_iter()
+            .map(|c| (c.clone(), c))
+            .collect(),
+        genres: decomp::genres(games),
+        ..Default::default()
+    }
+}
+
+pub fn decomp_sort(value: &str) -> Option<decomp::Sort> {
+    match value {
+        "popularity:desc" => Some(decomp::Sort::Popularity),
+        "alphabetical:asc" => Some(decomp::Sort::TitleAsc),
+        "alphabetical:desc" => Some(decomp::Sort::TitleDesc),
+        _ => None,
+    }
+}
+
+pub fn search_decomp(db: &Db, f: &Filters, page: usize) -> Result<(Vec<Value>, u64), String> {
+    let games = match decomp::stored(db) {
+        Some((games, _)) => games,
+        None => decomp::update(db)?,
+    };
+    let sort = format!("{}:{}", f.sort_by, f.sort_order);
+    let query = decomp::Query {
+        title: &f.title,
+        consoles: &f.platforms,
+        genres: &f.genres,
+        sort: decomp_sort(&sort).unwrap_or(decomp::Sort::Popularity),
+    };
+    let skip = (page.max(1) - 1) * PAGE_SIZE;
+    Ok(decomp::search(&games, &query, skip, PAGE_SIZE))
 }
 
 /// POST /catalogue/search: (edges, count). With `source_ids`, only games those

@@ -14,7 +14,7 @@ use hydra_media::original::Original;
 use image::{DynamicImage, imageops::FilterType};
 
 use super::flat_row::{self, Part};
-use super::{CataloguePage, Mode, data, language};
+use super::{CataloguePage, data, language};
 use crate::app::{self, tr};
 use crate::assets::icon;
 use crate::components::badge::wrapping_badge;
@@ -36,7 +36,7 @@ pub(super) fn load_cover(
     let Some(url) = page.results.get(index).and_then(|i| i.cover_url.clone()) else {
         return;
     };
-    let classics = page.results_mode == Mode::Classics;
+    let classics = page.results_mode.has_cards();
     let scale = app::scale();
     let weak = cx.entity().downgrade();
     app::loader().run(move |http| {
@@ -623,6 +623,7 @@ fn classics_item(
         object_id: item.object_id.clone(),
         title: item.title.to_string(),
     };
+    let decomp = item.shop == hydra_core::custom_games_sync::SHOP;
     // the recompilation badge behind the RECOMPILATIONS flag, read when drawn
     let recompilation = item.recompilation && crate::services::features::enabled("RECOMPILATIONS");
     // the card's overflow: hidden with its 8px radius (7px inside the
@@ -782,7 +783,9 @@ fn classics_item(
                 if let Some(item) = page.results.get_mut(index) {
                     item.hover
                         .set(if *hovered { 1.0 } else { 0.0 }, Instant::now());
-                    crate::game::prefetch::hovered(&item.shop, &item.object_id, *hovered);
+                    if !decomp {
+                        crate::game::prefetch::hovered(&item.shop, &item.object_id, *hovered);
+                    }
                 }
                 cx.notify();
             }),
@@ -809,7 +812,7 @@ pub(super) fn results(
     window: &gpui::Window,
     cx: &mut Context<CataloguePage>,
 ) -> AnyElement {
-    let classics = page.mode == Mode::Classics;
+    let classics = page.mode.has_cards();
     let skeleton_on = !page.search_failed
         && (page.loading
             || page.results_page != page.page

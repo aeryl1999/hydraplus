@@ -224,11 +224,7 @@ fn filter_rc(
     };
     games
         .iter()
-        .filter(|p| match category {
-            Category::Pc => !classics(p),
-            Category::Classics => classics(p),
-            Category::All => true,
-        })
+        .filter(|p| category.contains(&p.game))
         .filter(|p| {
             if sources.is_empty() && platforms.is_empty() {
                 return true;
@@ -669,6 +665,49 @@ pub fn classics_badge(shop: &str, platform: Option<&str>) -> (Option<&'static st
     }
 }
 
+pub fn decomp_badge(console: &str) -> Option<&str> {
+    Some(match console {
+        "" | "Others" => return None,
+        "PC (Windows)" => "PC",
+        "IBM PC (MS-DOS)" => "DOS",
+        "PlayStation" => "PS",
+        "PlayStation 2" => "PS2",
+        "PlayStation 3" => "PS3",
+        "PlayStation 4" => "PS4",
+        "PlayStation 5" => "PS5",
+        "PlayStation Portable" => "PSP",
+        "Xbox 360" => "X360",
+        "Xbox Series X|S" => "Xbox Series",
+        "Nintendo Switch" => "Switch",
+        "Nintendo Switch 2" => "Switch 2",
+        "GameCube" => "GC",
+        "Nintendo 64" => "N64",
+        "Nintendo 3DS" => "3DS",
+        "Nintendo DS" => "DS",
+        "Game Boy Advance" => "GBA",
+        "Game Boy Color" => "GBC",
+        "Game Boy" => "GB",
+        "Master System" => "SMS",
+        "Java Phone" => "Java",
+        "Adobe Flash" => "Flash",
+        "Commodore 64" => "C64",
+        "ZX Spectrum" => "ZX",
+        "PC Engine" => "PCE",
+        "Atari 2600" => "2600",
+        "Atari Lynx" => "Lynx",
+        "Atari Jaguar" => "Jaguar",
+        _ => console,
+    })
+}
+
+pub fn decomp_label(shop: &str, object_id: &str) -> Option<SharedString> {
+    if shop != hydra_core::custom_games_sync::SHOP {
+        return None;
+    }
+    let console = hydra_core::decomp::console(&crate::app::db(), object_id)?;
+    decomp_badge(&console).map(|badge| badge.to_string().into())
+}
+
 pub fn card_info(group: &Presentation, prefs: &Value, i18n: &I18n) -> CardInfo {
     let game = &group.game;
     let active: Vec<&library::LibraryGame> = group
@@ -738,11 +777,13 @@ pub fn card_info(group: &Presentation, prefs: &Value, i18n: &I18n) -> CardInfo {
         steam_badge: steam_import && !pref(prefs, "hideSteamLibraryBadges"),
         epic_badge: epic_import && !pref(prefs, "hideEpicLibraryBadges"),
         platform_label: if pref(prefs, "hideLibraryClassicsBadges") {
-            ""
+            SharedString::default()
         } else {
-            label.unwrap_or("")
-        }
-        .into(),
+            label
+                .map(SharedString::from)
+                .or_else(|| decomp_label(game.shop(), game.object_id()))
+                .unwrap_or_default()
+        },
         ready: ready && !pref(prefs, "hideLibraryReadySizeBadges"),
         emulator,
         show_achievements: !pref(prefs, "hideLibraryAchievementProgress"),
@@ -1059,5 +1100,31 @@ impl Shared {
     /// The live language (Settings can change it).
     pub fn tr(&self, key: &str) -> SharedString {
         crate::app::i18n().t(key).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decomp_badge;
+
+    #[test]
+    fn a_decomp_console_has_a_short_name() {
+        for (console, badge) in [
+            ("PC (Windows)", Some("PC")),
+            ("IBM PC (MS-DOS)", Some("DOS")),
+            ("PlayStation", Some("PS")),
+            ("PlayStation 4", Some("PS4")),
+            ("PlayStation Portable", Some("PSP")),
+            ("Nintendo Switch", Some("Switch")),
+            ("Nintendo Switch 2", Some("Switch 2")),
+            ("Xbox", Some("Xbox")),
+            ("Xbox Series X|S", Some("Xbox Series")),
+            ("Virtual Boy", Some("Virtual Boy")),
+            ("A console added later", Some("A console added later")),
+            ("Others", None),
+            ("", None),
+        ] {
+            assert_eq!(decomp_badge(console), badge, "{console}");
+        }
     }
 }

@@ -21,7 +21,8 @@ use gpui::{
     div, img, millis, point, prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{EditableTextState, TextChanged};
-use hydra_core::artwork::{self, ArtworkItem, AssetChange};
+use hydra_core::artwork::{self, ArtworkItem, ArtworkPage, AssetChange};
+use hydra_core::steamgriddb::{self, SteamGridDb};
 use hydra_db::keys;
 use hydra_media::images::{self, Loader, Source};
 use serde_json::{Map, Value};
@@ -223,13 +224,48 @@ fn uploads(shop: &str, cx: &App) -> bool {
     shop != "custom" && subscriber(cx)
 }
 
-/// A custom game's artwork is searched by title, which needs Hydra Cloud.
-fn has_steamgriddb(shop: &str, cx: &App) -> bool {
-    if shop == "custom" {
-        subscriber(cx)
-    } else {
-        signed_in()
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ArtSource {
+    Hydra,
+    OwnKey,
+}
+
+fn art_source(
+    shop: &str,
+    object_id: &str,
+    is_signed_in: bool,
+    is_subscriber: bool,
+    has_key: impl FnOnce() -> bool,
+) -> Option<ArtSource> {
+    if shop != "custom" {
+        return is_signed_in.then_some(ArtSource::Hydra);
     }
+    if hydra_core::decomp::key_of(object_id).is_some() && has_key() {
+        return Some(ArtSource::OwnKey);
+    }
+    is_subscriber.then_some(ArtSource::Hydra)
+}
+
+fn steamgriddb(shop: &str, object_id: &str, cx: &App) -> Option<ArtSource> {
+    art_source(shop, object_id, signed_in(), subscriber(cx), || {
+        steamgriddb::saved_key(&app::db()).is_some()
+    })
+}
+
+fn title_page(
+    source: Option<ArtSource>,
+    title: &str,
+    tab: &str,
+    page: usize,
+) -> Result<ArtworkPage, String> {
+    if source == Some(ArtSource::OwnKey) {
+        let db = app::db();
+        let client = SteamGridDb::saved(&db, hydra_store::http_client()).ok_or("no key")?;
+        return client
+            .page(&db, title, tab, page)
+            .map_err(|error| format!("SteamGridDB: {error:?}"));
+    }
+    artwork::fetch_title_page(&app::api(), title, tab, page).map_err(|error| error.to_string())
 }
 
 fn refresh(cx: &mut App) {
@@ -425,9 +461,10 @@ fn reload(cx: &mut App) {
         }
         s.scroll = ScrollHandle::new();
     });
-    let (shop, search) = with(|s| (s.shop.clone(), s.search.clone()));
+    let (shop, object_id, search) =
+        with(|s| (s.shop.clone(), s.object_id.clone(), s.search.clone()));
     let no_title = search.is_some_and(|search| search.read(cx).searched.is_empty());
-    if no_title || !has_steamgriddb(&shop, cx) {
+    if no_title || steamgriddb(&shop, &object_id, cx).is_none() {
         with(|s| s.has_more = false);
         refresh(cx);
         return;
@@ -466,14 +503,16 @@ fn load_page(page: usize, cx: &mut App) {
         }
         (s.shop.clone(), s.object_id.clone(), s.tab)
     });
+    let source = steamgriddb(&shop, &object_id, cx);
     let title = with(|s| s.search.clone()).map(|search| search.read(cx).searched.clone());
     let request = GRID_REQUEST.load(Ordering::Relaxed);
     refresh(cx);
     ui_thread::spawn(
         "artwork-page",
         move || match title {
-            Some(title) => artwork::fetch_title_page(&api, &title, tab, page),
-            None => artwork::fetch_page(&api, &shop, &object_id, tab, page),
+            Some(title) => title_page(source, &title, tab, page),
+            None => artwork::fetch_page(&api, &shop, &object_id, tab, page)
+                .map_err(|error| error.to_string()),
         },
         move |result, cx| {
             if GRID_REQUEST.load(Ordering::Relaxed) != request {
@@ -2122,7 +2161,7 @@ pub(crate) fn panel(
         );
     }
     // the artwork section: margin-top 8px, gap 12px
-    if has_steamgriddb(shop, cx) {
+    if steamgriddb(shop, object_id, cx).is_some() {
         let mut section = div().pt(px(8.)).flex().flex_col().gap(px(12.)).child(
             div()
                 .flex()
@@ -2180,4 +2219,40 @@ pub(crate) fn panel(
         window.request_animation_frame();
     }
     out.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decomp_art_needs_a_key_or_hydra_cloud() {
+        const DECOMP: &str = "dec0de50-1234-8123-8123-3fe88945cc14";
+        const OTHER: &str = "0b8f6a5e-1234-4123-8123-3fe88945cc14";
+        let source =
+            |shop, id, signed_in, cloud, key| art_source(shop, id, signed_in, cloud, || key);
+        assert_eq!(
+            source("custom", DECOMP, false, false, true),
+            Some(ArtSource::OwnKey)
+        );
+        assert_eq!(
+            source("custom", DECOMP, true, true, true),
+            Some(ArtSource::OwnKey)
+        );
+        assert_eq!(
+            source("custom", DECOMP, true, true, false),
+            Some(ArtSource::Hydra)
+        );
+        assert_eq!(source("custom", DECOMP, true, false, false), None);
+        assert_eq!(source("custom", OTHER, true, false, true), None);
+        assert_eq!(
+            source("custom", OTHER, true, true, true),
+            Some(ArtSource::Hydra)
+        );
+        assert_eq!(
+            source("steam", "1", true, false, true),
+            Some(ArtSource::Hydra)
+        );
+        assert_eq!(source("steam", "1", false, false, true), None);
+    }
 }

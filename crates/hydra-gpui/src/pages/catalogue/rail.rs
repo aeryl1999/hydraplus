@@ -181,8 +181,8 @@ fn mode_toggle(page: &CataloguePage, cx: &mut Context<CataloguePage>) -> AnyElem
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(8.))
-                .px(px(12.))
+                .gap(px(4.))
+                .px(px(1.))
                 .rounded(px(6.))
                 .border_1()
                 .border_color(if active { theme::border() } else { white(0.0) })
@@ -210,7 +210,7 @@ fn mode_toggle(page: &CataloguePage, cx: &mut Context<CataloguePage>) -> AnyElem
                 })
                 .cursor_pointer()
                 .whitespace_nowrap()
-                .child(if glyph == "classics" {
+                .child(if matches!(glyph, "classics" | "decomp") {
                     // the classics icon keeps its rainbow stroke in both states
                     gpui::img(icon(glyph))
                         .size(px(size))
@@ -263,6 +263,13 @@ fn mode_toggle(page: &CataloguePage, cx: &mut Context<CataloguePage>) -> AnyElem
             16.,
             tr("catalogue.mode_classics"),
             Mode::Classics,
+        ))
+        .child(option(
+            "mode-decomp",
+            "decomp",
+            16.,
+            tr("catalogue.mode_decomp"),
+            Mode::Decomp,
         ))
         .into_any_element()
 }
@@ -640,8 +647,8 @@ fn rows_for(page: &CataloguePage, key: &'static str) -> (Rows, bool) {
             })
             .collect()
     };
-    if page.mode == Mode::Classics {
-        let lb = page.launchbox.as_ref();
+    if page.mode.has_cards() {
+        let lb = page.card_filters();
         let loading = lb.is_none();
         let rows = match key {
             "platforms" => lb
@@ -727,7 +734,7 @@ fn rows_for(page: &CataloguePage, key: &'static str) -> (Rows, bool) {
 fn cached_rows(page: &CataloguePage, key: &'static str) -> (Rc<Rows>, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (page.mode == Mode::Classics).hash(&mut h);
+    page.mode.hash(&mut h);
     language().hash(&mut h);
     page.lists_version.hash(&mut h);
     let f = &page.filters;
@@ -1520,7 +1527,9 @@ pub fn rail(
     page.rail_blocks
         .begin(key, super::MODERN_SECTIONS.len(), view, window, cx);
     let mut children: Vec<AnyElement> = vec![mode_toggle(page, cx)];
-    if page.mode == Mode::Classics && crate::services::features::enabled("RECOMPILATIONS") {
+    if page.mode == Mode::Decomp {
+        sections(page, &super::DECOMP_SECTIONS, now, &mut children, cx);
+    } else if page.mode == Mode::Classics && crate::services::features::enabled("RECOMPILATIONS") {
         let checked = page.filters.recompilation.as_deref() == Some("has");
         let t = page.recomp_switch.value(now);
         // the recompilation filter toggle: a card like a section header with a

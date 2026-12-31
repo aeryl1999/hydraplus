@@ -1041,7 +1041,8 @@ impl GamePage {
                 .download
                 .repacks_state
                 .as_ref()
-                .is_some_and(|r| !r.list.is_empty());
+                .is_some_and(|r| !r.list.is_empty())
+                && !hydra_core::decomp::is_listing(&self.route.object_id);
             div()
                 .flex()
                 .items_center()

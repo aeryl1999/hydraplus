@@ -354,6 +354,15 @@ impl Sidebar {
                         category == Category::Classics,
                         |s, _| s.set_category(Category::Classics),
                         cx,
+                    ))
+                    .child(item(
+                        &mut nav,
+                        "filter-category-decomp".into(),
+                        Glyph::Color("decomp"),
+                        tr("library.category_decomp"),
+                        category == Category::Decomp,
+                        |s, _| s.set_category(Category::Decomp),
+                        cx,
                     )),
             )
             .child(separator());

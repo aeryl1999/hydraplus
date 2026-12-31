@@ -371,7 +371,7 @@ pub fn history_note(access: SyncAccess) -> SharedString {
     })
 }
 
-pub fn settings_panel() -> AnyElement {
+pub fn settings_panel(cx: &mut App) -> AnyElement {
     let syncing = is_syncing_history();
     let access = sync_access();
     let state = state();
@@ -420,6 +420,7 @@ pub fn settings_panel() -> AnyElement {
         .gap(px(8.))
         .child(games)
         .child(history)
+        .child(crate::pages::settings::steamgriddb::entity(cx))
         .into_any_element()
 }
 

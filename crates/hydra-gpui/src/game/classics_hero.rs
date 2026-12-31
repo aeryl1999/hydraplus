@@ -345,8 +345,11 @@ impl GamePage {
     /// The chips: the platform and the emulator icon (only with a platform
     /// label).
     pub(super) fn classics_chips(&self) -> Option<AnyElement> {
-        let classics = self.classics.as_ref()?;
-        let label = classics.label.clone()?;
+        let classics = self.classics.as_ref();
+        let label = match classics {
+            Some(classics) => classics.label.clone()?,
+            None => crate::data::decomp_label(&self.route.shop, &self.route.object_id)?,
+        };
         let chip = |child: AnyElement| {
             div()
                 .h(px(24.))
@@ -374,8 +377,7 @@ impl GamePage {
                 ))
                 .children(
                     classics
-                        .emulator
-                        .clone()
+                        .and_then(|classics| classics.emulator.clone())
                         .map(|icon| chip(img(icon).size(px(16.)).into_any_element()).w(px(24.))),
                 )
                 .into_any_element(),

@@ -15,7 +15,9 @@ use gpui::{
 use gpui_elements::editable_text::EditableTextState;
 use hydra_core::api::{HydraApi, Options};
 use hydra_core::artwork::{self, ArtworkItem};
+use hydra_core::decomp;
 use hydra_core::igdb::{self, same_title};
+use hydra_core::steamgriddb::SteamGridDb;
 use hydra_core::{custom_games_sync, scan};
 use hydra_db::Db;
 use serde_json::Value;
@@ -122,6 +124,36 @@ fn set_artwork(db: &Db, api: &HydraApi, object_id: &str, title: &str, cover: Opt
     }
 }
 
+fn set_decomp_artwork(db: &Db, api: &HydraApi, object_id: &str, title: &str, has_cloud: bool) {
+    let is_filled = SteamGridDb::saved(db, hydra_store::http_client()).is_some_and(|client| {
+        client
+            .fill(db, object_id, title)
+            .inspect_err(|error| log::warn!("[steamgriddb] {title}: {error:?}"))
+            .unwrap_or(false)
+    });
+    if !is_filled && has_cloud {
+        set_artwork(db, api, object_id, title, None);
+    }
+}
+
+pub(crate) fn add_decomp(
+    db: &Db,
+    api: &HydraApi,
+    key: &str,
+    title: &str,
+    has_cloud: bool,
+) -> Result<(), String> {
+    let cover = decomp::listed(db, key).and_then(|game| game.cover);
+    let object_id = decomp::add(db, key, title, cover)?;
+    set_decomp_artwork(db, api, &object_id, title, has_cloud);
+    Ok(())
+}
+
+pub(crate) fn has_cloud(cx: &App) -> bool {
+    let session = app::session(cx).read(cx);
+    session.signed_in && session.has_subscription
+}
+
 impl CustomGameForm {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| TitleSuggestions::new("custom-title", cx));
@@ -174,11 +206,6 @@ impl CustomGameForm {
         self.title.read(cx).text(cx)
     }
 
-    fn has_cloud(cx: &App) -> bool {
-        let session = app::session(cx).read(cx);
-        session.signed_in && session.has_subscription
-    }
-
     fn title_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let title = self.title_text(cx);
@@ -218,7 +245,7 @@ impl CustomGameForm {
                 }
             },
         );
-        if !Self::has_cloud(cx) {
+        if !has_cloud(cx) {
             return;
         }
         let api = app::api();
@@ -346,7 +373,7 @@ impl CustomGameForm {
             .flatten()
             .find(|cover| Some(cover.id) == picked)
             .cloned();
-        let has_cloud = Self::has_cloud(cx);
+        let has_cloud = has_cloud(cx);
         let (db, api) = (app::db(), app::api());
         let weak = cx.entity().downgrade();
         ui_thread::spawn(
@@ -570,7 +597,7 @@ impl CustomGameForm {
         self.title
             .update(cx, |title, cx| title.set_enabled(!adding, cx));
         let has_title = !self.title_text(cx).is_empty();
-        let has_cloud = Self::has_cloud(cx);
+        let has_cloud = has_cloud(cx);
         let covers = has_cloud.then(|| self.render_covers(cx));
         let catalogue = self
             .lookup

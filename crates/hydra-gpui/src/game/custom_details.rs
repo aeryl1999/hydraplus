@@ -8,8 +8,11 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, prelude::*, px,
 };
 use hydra_core::api::HydraApi;
+use hydra_core::artwork;
 use hydra_core::custom_games_sync::SHOP;
+use hydra_core::decomp;
 use hydra_core::igdb::{self, Link};
+use hydra_core::steamgriddb::SteamGridDb;
 use hydra_db::{Db, keys};
 use hydra_store::steam;
 use serde_json::{Map, Value, json};
@@ -39,6 +42,7 @@ pub struct State {
     request: u64,
     link: Link,
     is_asking: bool,
+    pub(super) hero: Option<String>,
     field: Option<Entity<TitleSuggestions>>,
 }
 
@@ -48,6 +52,7 @@ impl Default for State {
             request: 0,
             link: Link::Unknown,
             is_asking: false,
+            hero: None,
             field: None,
         }
     }
@@ -67,16 +72,14 @@ fn parse(answer: &Value, units: &Units) -> Details {
             .unwrap_or_default()
     };
     Details {
-        app: answer.get("details").and_then(|details| {
-            steam::parse_app_details(&json!({ "0": { "success": true, "data": details } }), 0)
-        }),
+        app: parse_app(answer),
         hltb: data::parse_hltb(&list("howLongToBeat"), &units.hours, &units.minutes),
         similar: data::parse_similar(&list("similar"), "steam", ""),
     }
 }
 
 /// The game's link, and whether the user has to say which game it is.
-fn find_link(db: &Db, api: &HydraApi, object_id: &str) -> (Link, bool) {
+fn find_link(db: &Db, api: &HydraApi, object_id: &str, listed: &str) -> (Link, bool) {
     let record: Map<String, Value> = db
         .get_in(keys::GAMES, &keys::game(SHOP, object_id))
         .unwrap_or_default();
@@ -84,16 +87,18 @@ fn find_link(db: &Db, api: &HydraApi, object_id: &str) -> (Link, bool) {
     if link != Link::Unknown {
         return (link, false);
     }
+    let is_added = !record.is_empty();
     let title = record.get("title").and_then(Value::as_str);
-    let games = match igdb::titles(api, title.unwrap_or_default()) {
+    let title = title.unwrap_or(listed);
+    let games = match igdb::titles(api, title) {
         Ok(games) => games,
         Err(error) => {
             log::warn!("[igdb] titles: {error}");
             return (link, false);
         }
     };
-    let Some(game) = igdb::only_match(&games, title.unwrap_or_default()) else {
-        return (link, true);
+    let Some(game) = igdb::only_match(&games, title) else {
+        return (link, is_added);
     };
     let link = igdb::suggest_link(db, object_id, game.id).unwrap_or_else(|error| {
         log::warn!("[igdb] could not keep the game of {object_id}: {error}");
@@ -102,16 +107,50 @@ fn find_link(db: &Db, api: &HydraApi, object_id: &str) -> (Link, bool) {
     (link, false)
 }
 
+fn parse_app(answer: &Value) -> Option<steam::AppDetails> {
+    let details = answer.get("details")?;
+    steam::parse_app_details(&json!({ "0": { "success": true, "data": details } }), 0)
+}
+
+fn spare_hero(object_id: &str, app: &steam::AppDetails) -> Option<String> {
+    hydra_core::decomp::key_of(object_id)?;
+    app.screenshots.first().map(|shot| shot.full.clone())
+}
+
+pub(super) fn prefetch(
+    db: &Db,
+    api: &HydraApi,
+    object_id: &str,
+) -> (Option<String>, Option<String>) {
+    let (link, _) = find_link(db, api, object_id, "");
+    let answer = match link {
+        Link::Game(id) => igdb::kept_game(db, id).or_else(|| igdb::fetch_game(db, api, id)),
+        _ => None,
+    };
+    own_art(db, object_id, answer.as_ref())
+}
+
+fn own_art(db: &Db, object_id: &str, answer: Option<&Value>) -> (Option<String>, Option<String>) {
+    let record: Map<String, Value> = db
+        .get_in(keys::GAMES, &keys::game(SHOP, object_id))
+        .unwrap_or_default();
+    let picks = artwork::selection(db, SHOP, object_id);
+    let own = |kind| artwork::custom_game_url(&record, picks.as_ref(), kind);
+    let hero = own("hero").or_else(|| spare_hero(object_id, &parse_app(answer?)?));
+    (hero, own("logo"))
+}
+
 fn fetch(
     db: Arc<Db>,
     api: Arc<HydraApi>,
     object_id: String,
+    title: String,
     request: u64,
     units: Units,
     tx: data::Tx,
 ) {
     std::thread::spawn(move || {
-        let (link, asks) = find_link(&db, &api, &object_id);
+        let (link, asks) = find_link(&db, &api, &object_id, &title);
         let send = |details: Option<Details>| {
             let _ = tx.unbounded_send(data::Msg::Custom(Answer {
                 request,
@@ -142,6 +181,7 @@ impl GamePage {
             self.shared.db.clone(),
             self.api.clone(),
             self.route.object_id.clone(),
+            self.title.to_string(),
             self.custom.request,
             Units {
                 hours: crate::app::i18n().t("game_details.hours"),
@@ -151,6 +191,30 @@ impl GamePage {
         );
     }
 
+    pub(super) fn fetch_custom_assets(&self) {
+        let (db, tx) = (self.shared.db.clone(), self.tx.clone());
+        let send = move |assets| {
+            let _ = tx.unbounded_send(data::Msg::Assets(assets));
+        };
+        let client = SteamGridDb::saved(&db, hydra_store::http_client())
+            .filter(|_| decomp::is_listing(&self.route.object_id));
+        let Some(client) = client else {
+            return send(steam::Assets::default());
+        };
+        let title = self.title.to_string();
+        std::thread::spawn(move || {
+            let [hero, logo] = client
+                .look(&db, &title)
+                .inspect_err(|error| log::warn!("[steamgriddb] {title}: {error:?}"))
+                .unwrap_or_default();
+            send(steam::Assets {
+                hero,
+                logo,
+                ..Default::default()
+            });
+        });
+    }
+
     pub(super) fn apply_custom_details(&mut self, answer: Answer, cx: &mut Context<Self>) {
         if answer.request != self.custom.request {
             return;
@@ -158,6 +222,11 @@ impl GamePage {
         self.custom.link = answer.link;
         self.custom.is_asking = answer.asks;
         self.clear_details();
+        self.custom.hero = answer
+            .details
+            .as_ref()
+            .and_then(|details| spare_hero(&self.route.object_id, details.app.as_ref()?));
+        self.apply_custom_art();
         let Some(details) = answer.details else {
             self.details_done = true;
             return;
@@ -289,7 +358,7 @@ impl GamePage {
 
     /// The way to another game.
     pub(super) fn render_custom_change(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.route.shop != SHOP || !self.loaded {
+        if self.route.shop != SHOP || !self.loaded || self.entry.is_none() {
             return None;
         }
         let change = match self.custom.link {
@@ -317,5 +386,31 @@ impl GamePage {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hovering_loads_the_art_the_page_shows() {
+        let folder = std::env::temp_dir().join(format!("hydra-hover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let db = Db::open(&folder).unwrap();
+        let id = decomp::add(&db, "dec0de50-1234-8123-8123", "Ys", None).unwrap();
+        let shot =
+            json!({ "id": 1, "path_thumbnail": "https://small", "path_full": "https://shot" });
+        let answer = json!({ "details": { "name": "Ys", "screenshots": [shot] } });
+        let art = || own_art(&db, &id, Some(&answer));
+        assert_eq!(art(), (Some("https://shot".into()), None));
+        for (kind, url) in [("hero", "https://hero"), ("logo", "https://logo")] {
+            artwork::set_selection(&db, SHOP, &id, kind, Some((url, 1)));
+        }
+        assert_eq!(
+            art(),
+            (Some("https://hero".into()), Some("https://logo".into()))
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
